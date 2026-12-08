@@ -47,7 +47,7 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
         await Framework.RunOnFrameworkThread(() => {
             foreach (var rule in this.Configuration.NamePlateRules)
-                RegisterNamePlateRule(rule);
+                TextFaceNames.RegisterNamePlateRule(rule);
             this.Coordinator = new(this.Configuration);
         });
         this._finalizer.Add(() => this.Coordinator.DisposeAsync().AsTask());
@@ -116,22 +116,11 @@ public sealed class Plugin : IAsyncDalamudPlugin
 
     internal FrameCoordinator Coordinator { get; private set; } = null!;
 
-    internal FontReplacer Replacer => this.Coordinator.Replacer;
-
     internal Configuration.Configuration Configuration { get; }
-
-    internal FontSourceEditor Presets => this.Coordinator.Presets;
 
     public ValueTask DisposeAsync() => this._finalizer.DisposeAsync();
 
     private void OnCommand(string command, string args) => this._configWindow.Toggle();
-
-    // A rule's title may have fonts without its plate's, so plates are matched to the rule whether or not its faces have fonts.
-    internal static void RegisterNamePlateRule(string rule)
-    {
-        TextFaceNames.TryGetFace(rule, out _);
-        TextFaceNames.TryGetFace(TextFaceNames.NamePlateRuleTitleName(rule), out _);
-    }
 
     /// <summary>Saves the configuration, whose changes are applied at the next framework update.</summary>
     internal void SaveConfiguration() => PluginInterface.SavePluginConfig(this.Configuration);

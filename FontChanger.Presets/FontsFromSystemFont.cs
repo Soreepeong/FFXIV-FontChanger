@@ -351,30 +351,31 @@ public static partial class FontsFromSystemFont
                                  .ToList();
         }
 
-        public IEnumerable<Rune> Codepoints =>
-            this._elements.Where(e => e.Probe is not null)
-                .SelectMany(e => e.Probe!.Codepoints.Where(e.Element.Contains))
-                .Distinct()
-                .Where(r => this.TryGetGlyph(r, out _));
-
-        public float Ascent => 0;
-
-        public float LineHeight => 0;
-
         public bool TryGetGlyph(Rune rune, out GlyphBox box)
         {
             // Elements take codepoints by their merge modes, the game's having all of theirs and empty ones none.
             var drawer = -1;
+            GlyphBox drawn = default;
             for (var i = 0; i < this._elements.Count; i++)
             {
                 var (element, probe) = this._elements[i];
-                var has = element.Contains(rune) && (element.Source == ElementSource.Game || probe?.TryGetGlyph(rune, out _) == true);
-                if (!has || (element.MergeMode == CodepointMergeMode.AddNew && drawer >= 0) || (element.MergeMode == CodepointMergeMode.Replace && drawer < 0))
+                if (!element.Contains(rune))
                     continue;
-                drawer = i;
+                if ((element.MergeMode == CodepointMergeMode.AddNew && drawer >= 0) || (element.MergeMode == CodepointMergeMode.Replace && drawer < 0))
+                    continue;
+                if (element.Source == ElementSource.Game)
+                {
+                    drawer = i;
+                    drawn = default;
+                }
+                else if (probe?.TryGetGlyph(rune, out var candidate) == true)
+                {
+                    drawer = i;
+                    drawn = candidate;
+                }
             }
 
-            if (drawer < 0 || this._elements[drawer].Probe is not { } drawerProbe || !drawerProbe.TryGetGlyph(rune, out var g))
+            if (drawer < 0 || this._elements[drawer].Probe is null)
             {
                 box = default;
                 return false;
@@ -386,11 +387,11 @@ public static partial class FontsFromSystemFont
             var v = StdRound(e.VerticalOffset) / this._size;
             var spacing = StdRound(e.LetterSpacing) / this._size;
             box = new(
-                (g.LeftSideBearing * scale) + h,
-                ((g.RightSideBearing * scale) - h) + spacing,
-                (g.AdvanceWidth * scale) + spacing,
-                (g.BoundingBoxTop * scale) - v,
-                (g.BoundingBoxBottom * scale) - v);
+                (drawn.LeftSideBearing * scale) + h,
+                ((drawn.RightSideBearing * scale) - h) + spacing,
+                (drawn.AdvanceWidth * scale) + spacing,
+                (drawn.BoundingBoxTop * scale) - v,
+                (drawn.BoundingBoxBottom * scale) - v);
             return true;
         }
     }

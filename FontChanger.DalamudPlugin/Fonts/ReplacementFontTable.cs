@@ -30,11 +30,11 @@ internal sealed unsafe class ReplacementFontTable(SizedFontRegistry sized, Owned
     // animation passes through are each asked for a frame or so.
     private const int SettleFrames = 4;
 
-    private readonly Dictionary<(Pointer<AtkFontManager.Font> Original, int HalfPx, TextFace Face), Pointer<AtkFontManager.Font>> _byKey = [];
+    private readonly Dictionary<(Pointer<AtkFontManager.Font> Original, int HalfPx, TextFace Face), ReplacementFont> _byKey = [];
     private readonly Dictionary<Pointer<AtkFontManager.Font>, ReplacementFont> _copies = [];
 
     // Picks by the size and face asked for, which the size is clamped and the face resolved from.
-    private readonly Dictionary<(Pointer<AtkFontManager.Font> Original, int HalfPx, TextFace Face), (Pointer<AtkFontManager.Font> Copy, int HalfPx)> _picks = [];
+    private readonly Dictionary<(Pointer<AtkFontManager.Font> Original, int HalfPx, TextFace Face), ReplacementFont> _picks = [];
 
     // The sizes asked for that aren't picked yet, with the last frame each was asked in and in how many frames in a row.
     private readonly Dictionary<(Pointer<AtkFontManager.Font> Original, int HalfPx, TextFace Face), (long Frame, int Streak)> _unsettled = [];
@@ -114,7 +114,7 @@ internal sealed unsafe class ReplacementFontTable(SizedFontRegistry sized, Owned
                     drawn--;
             }
 
-            pick = ((Pointer<AtkFontManager.Font>)this.GetOrCreate(original, drawn, resolved), drawn);
+            pick = this.GetOrCreate(original, drawn, resolved);
             this._picks.Add(key, pick);
         }
 
@@ -124,24 +124,25 @@ internal sealed unsafe class ReplacementFontTable(SizedFontRegistry sized, Owned
         return pick.Copy;
     }
 
-    public AtkFontManager.Font* GetOrCreate(AtkFontManager.Font* original, int halfPx, TextFace face)
+    public ReplacementFont GetOrCreate(AtkFontManager.Font* original, int halfPx, TextFace face)
     {
         var key = ((Pointer<AtkFontManager.Font>)original, halfPx, face);
         if (this._byKey.TryGetValue(key, out var existing))
         {
-            this.TryGet(existing, out _);
+            if (existing.Generation != this._generation)
+                this.Resync(existing.Copy, existing);
             return existing;
         }
 
         var copy = (AtkFontManager.Font*)NativeMemory.Alloc((nuint)sizeof(AtkFontManager.Font));
-        var info = new ReplacementFont(original, halfPx, face, sized.Get(original, halfPx, face, false)) { Generation = this._generation };
+        var info = new ReplacementFont(copy, original, halfPx, face, sized.Get(original, halfPx, face, false)) { Generation = this._generation };
         this.Sync(copy, info);
         this._copies.Add(copy, info);
-        this._byKey.Add(key, copy);
+        this._byKey.Add(key, info);
         if (!this._madeSizes.TryGetValue((key.Item1, face), out var sizes))
             this._madeSizes.Add((key.Item1, face), sizes = []);
         sizes.Add(halfPx);
-        return copy;
+        return info;
     }
 
     /// <summary>The sized fonts or what copies borrow from their game fonts changed.</summary>
@@ -193,9 +194,9 @@ internal sealed unsafe class ReplacementFontTable(SizedFontRegistry sized, Owned
     }
 
     /// <returns>False once the size is settled, or if no copy of the font and face was made yet.</returns>
-    private bool TryStandIn((Pointer<AtkFontManager.Font> Original, int HalfPx, TextFace Face) key, out (Pointer<AtkFontManager.Font> Copy, int HalfPx) pick)
+    private bool TryStandIn((Pointer<AtkFontManager.Font> Original, int HalfPx, TextFace Face) key, out ReplacementFont pick)
     {
-        pick = default;
+        pick = null!;
         var frame = state.Frame;
         var streak = !this._unsettled.TryGetValue(key, out var known) || known.Frame < frame - 1 ? 1
                      : known.Frame == frame ? known.Streak
@@ -212,7 +213,7 @@ internal sealed unsafe class ReplacementFontTable(SizedFontRegistry sized, Owned
                 nearest = size;
         }
 
-        pick = ((Pointer<AtkFontManager.Font>)this.GetOrCreate(key.Original, nearest, resolved), nearest);
+        pick = this.GetOrCreate(key.Original, nearest, resolved);
         return true;
     }
 
@@ -270,7 +271,7 @@ internal sealed unsafe class ReplacementFontTable(SizedFontRegistry sized, Owned
     }
 }
 
-internal sealed class ReplacementFont(Pointer<AtkFontManager.Font> original, int halfPx, TextFace face, SizedFont sized)
+internal sealed class ReplacementFont(Pointer<AtkFontManager.Font> copy, Pointer<AtkFontManager.Font> original, int halfPx, TextFace face, SizedFont sized)
 {
     private SizedFont? _bold;
     private bool _boldFailed;
@@ -279,6 +280,8 @@ internal sealed class ReplacementFont(Pointer<AtkFontManager.Font> original, int
     private SizedFont[]? _wrapSizes;
     private float _wrapSizeY;
     private bool _wrapBold;
+
+    public Pointer<AtkFontManager.Font> Copy { get; } = copy;
 
     public Pointer<AtkFontManager.Font> Original { get; } = original;
 

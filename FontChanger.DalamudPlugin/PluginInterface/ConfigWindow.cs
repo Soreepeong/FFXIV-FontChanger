@@ -14,7 +14,7 @@ using FontChanger.DalamudPlugin.Utilities;
 
 namespace FontChanger.DalamudPlugin.PluginInterface;
 
-internal sealed partial class ConfigWindow : Window
+internal sealed unsafe partial class ConfigWindow : Window
 {
     private const string PresetFilter = "FontChanger presets{.json},All files{.*}";
 
@@ -25,6 +25,8 @@ internal sealed partial class ConfigWindow : Window
     private SubpixelRenderingParameters? _pendingClearType;
     private AtlasSettings? _pendingAtlas;
 
+    private string? _selectedFontTabFamily;
+    private string? _selectedNamePlateTabFamily;
     private string? _selectedFamily;
     private string? _copyFromFamily;
     private int _selectedFamilyElement = -1;
@@ -56,19 +58,19 @@ internal sealed partial class ConfigWindow : Window
         if (ImGui.Checkbox("Use Custom Fonts", ref enabled))
         {
             configuration.Enabled = enabled;
-            this.SaveConfiguration();
+            this._plugin.SaveConfiguration();
         }
 
         this.DrawFailed(PluginFeature.Replacer);
 
-        var presets = this._plugin.Presets;
+        var loader = this._plugin.Coordinator.Loader;
         ImGui.SameLine();
-        if (ImGui.Button("Reload")) presets.Reload();
+        if (ImGui.Button("Reload")) loader.Reload();
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(presets.Status);
+        ImGui.TextUnformatted(loader.Status);
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(presets.Status);
+            ImGui.SetTooltip(loader.Status);
 
         this._fileDialog.Draw();
         this.DrawFontChooser();
@@ -88,21 +90,33 @@ internal sealed partial class ConfigWindow : Window
 
         var edge = t._pendingEdge ?? configuration.Edge;
         var (edgeEnabled, scale, min, max, softness) = (edge.Enabled, edge.Scale, edge.Min, edge.Max, edge.Softness);
-        var changed = ImGui.Checkbox("Use text border customization", ref edgeEnabled);
-        var active = false;
-        using (ImRaii.Disabled(!edgeEnabled))
+        if (ImGui.Checkbox("Use text border customization", ref edgeEnabled))
         {
-            SliderFloat("Scale", ref scale, 0, 0.25f, "%.3f", ref changed, ref active);
-            SliderFloat("Minimum", ref min, 0.25f, 8f, "%.2f", ref changed, ref active);
-            SliderFloat("Maximum", ref max, 0.25f, 8f, "%.2f", ref changed, ref active);
-            SliderFloat("Softness", ref softness, 0, EdgeShader.MaxSoftness, "%.2f", ref changed, ref active);
+            configuration.Edge = (edge with { Enabled = edgeEnabled }).Clamped();
+            t._pendingEdge = null;
+            save = true;
         }
 
-        if (changed) t._pendingEdge = new EdgeSettings(scale, min, max, softness, edgeEnabled).Clamped();
-
-        if (TakeWhenReleased(ref t._pendingEdge, active) is { } pending)
+        var edgeChanged = false;
+        var edgeCommit = false;
+        using (ImRaii.Disabled(!edgeEnabled))
         {
-            configuration.Edge = pending;
+            edgeChanged |= ImGui.SliderFloat("Scale", ref scale, 0, 0.25f, "%.3f");
+            edgeCommit |= ImGui.IsItemDeactivatedAfterEdit();
+            edgeChanged |= ImGui.SliderFloat("Minimum", ref min, 0.25f, 8f, "%.2f");
+            edgeCommit |= ImGui.IsItemDeactivatedAfterEdit();
+            edgeChanged |= ImGui.SliderFloat("Maximum", ref max, 0.25f, 8f, "%.2f");
+            edgeCommit |= ImGui.IsItemDeactivatedAfterEdit();
+            edgeChanged |= ImGui.SliderFloat("Softness", ref softness, 0, EdgeShader.MaxSoftness, "%.2f");
+            edgeCommit |= ImGui.IsItemDeactivatedAfterEdit();
+        }
+
+        if (edgeChanged)
+            t._pendingEdge = new EdgeSettings(scale, min, max, softness, edgeEnabled).Clamped();
+        if (edgeCommit && t._pendingEdge is { } pendingEdge)
+        {
+            configuration.Edge = pendingEdge;
+            t._pendingEdge = null;
             save = true;
         }
 
@@ -122,13 +136,10 @@ internal sealed partial class ConfigWindow : Window
         using (ImRaii.Disabled(!subpixel))
         {
             var layout = Math.Max((int)mode - (int)SubpixelMode.System, 0);
-            using (ImRaii.Group())
+            if (Ig.Radios("Subpixel layout", ref layout, "Follow Windows ClearType settings", "RGB", "BGR", "RGB (vertical)", "BGR (vertical)"))
             {
-                if (Ig.Radios("Subpixel layout", ref layout, "Follow Windows ClearType settings", "RGB", "BGR", "RGB (vertical)", "BGR (vertical)"))
-                {
-                    mode = SubpixelMode.System + layout;
-                    modeChanged = true;
-                }
+                mode = SubpixelMode.System + layout;
+                modeChanged = true;
             }
         }
 
@@ -136,13 +147,10 @@ internal sealed partial class ConfigWindow : Window
         using (ImRaii.Disabled(!vertical))
         {
             var renderer = (int)configuration.VerticalSubpixel;
-            using (ImRaii.Group())
+            if (Ig.Radios("Vertical layout rendering", ref renderer, "FreeType", "DirectWrite, turned"))
             {
-                if (Ig.Radios("Vertical layout rendering", ref renderer, "FreeType", "DirectWrite, turned"))
-                {
-                    configuration.VerticalSubpixel = (VerticalSubpixelRenderer)renderer;
-                    save = true;
-                }
+                configuration.VerticalSubpixel = (VerticalSubpixelRenderer)renderer;
+                save = true;
             }
         }
 
@@ -151,39 +159,43 @@ internal sealed partial class ConfigWindow : Window
         {
             if (own && configuration.ClearType == new SubpixelRenderingParameters())
             {
-                var windows = SubpixelShaders.SettingsRecord.FromWindow(Plugin.PluginInterface.UiBuilder.WindowHandlePtr);
-                configuration.ClearType = new SubpixelRenderingParameters(windows.Level, windows.Contrast, windows.Gamma, windows.GrayscaleContrast).Clamped();
+                fixed (TerraFX.Interop.DirectX.IDWriteFactory7* factory = &t._plugin.Coordinator.Replacer.Services.Factory)
+                    configuration.ClearType = SubpixelShaders.SettingsRecord.FromWindow(factory, Plugin.PluginInterface.UiBuilder.WindowHandlePtr).Parameters.Clamped();
             }
 
             configuration.Subpixel = mode;
             save = true;
         }
 
-        var applied = t._plugin.Coordinator.AppliedSubpixel;
         var clearType = t._pendingClearType
                         ?? (mode == SubpixelMode.System
-                                ? new(applied.Level, applied.Contrast, applied.Gamma, applied.GrayscaleContrast)
+                                ? t._plugin.Coordinator.SubpixelSettings.Parameters
                                 : configuration.ClearType);
         var (level, contrast, gamma, grayscaleContrast) = (clearType.Level, clearType.Contrast, clearType.Gamma, clearType.GrayscaleContrast);
-        changed = false;
-        active = false;
+        var clearTypeChanged = false;
+        var clearTypeCommit = false;
         using (ImRaii.Disabled(!own))
         {
-            SliderFloat("Color separation", ref level, 0, 1, "%.2f", ref changed, ref active);
-            SliderFloat("Enhanced contrast", ref contrast, 0, 4, "%.2f", ref changed, ref active);
-            SliderFloat("Gamma", ref gamma, 1, 2.2f, "%.2f", ref changed, ref active);
-            SliderFloat("Enhanced contrast (scaled text)", ref grayscaleContrast, 0, 4, "%.2f", ref changed, ref active);
+            clearTypeChanged |= ImGui.SliderFloat("Color separation", ref level, 0, 1, "%.2f");
+            clearTypeCommit |= ImGui.IsItemDeactivatedAfterEdit();
+            clearTypeChanged |= ImGui.SliderFloat("Enhanced contrast", ref contrast, 0, 4, "%.2f");
+            clearTypeCommit |= ImGui.IsItemDeactivatedAfterEdit();
+            clearTypeChanged |= ImGui.SliderFloat("Gamma", ref gamma, 1, 2.2f, "%.2f");
+            clearTypeCommit |= ImGui.IsItemDeactivatedAfterEdit();
+            clearTypeChanged |= ImGui.SliderFloat("Enhanced contrast (scaled text)", ref grayscaleContrast, 0, 4, "%.2f");
+            clearTypeCommit |= ImGui.IsItemDeactivatedAfterEdit();
         }
 
-        if (changed) t._pendingClearType = new SubpixelRenderingParameters(level, contrast, gamma, grayscaleContrast).Clamped();
-
-        if (TakeWhenReleased(ref t._pendingClearType, active) is { } pendingClearType)
+        if (clearTypeChanged)
+            t._pendingClearType = new SubpixelRenderingParameters(level, contrast, gamma, grayscaleContrast).Clamped();
+        if (clearTypeCommit && t._pendingClearType is { } pendingClearType)
         {
             configuration.ClearType = pendingClearType;
+            t._pendingClearType = null;
             save = true;
         }
 
-        if (save) t.SaveConfiguration();
+        if (save) t._plugin.SaveConfiguration();
     }
 
     private static void DrawAdvancedTab(ConfigWindow t)
@@ -195,7 +207,7 @@ internal sealed partial class ConfigWindow : Window
             if (Ig.Radios("Nameplate text rendering", ref mode, "None", "Once", "Live"))
             {
                 configuration.NamePlates = (NamePlateMode)mode;
-                t.SaveConfiguration();
+                t._plugin.SaveConfiguration();
             }
 
             ImGui.Separator();
@@ -221,7 +233,7 @@ internal sealed partial class ConfigWindow : Window
 
         var format = (int)atlas.Format;
         changed |= Ig.Radios("Texture format", ref format, "BGRA8888", "BGRA4444");
-        if (format == (int)AtlasTextureFormat.Bgra4444 && !t._plugin.Replacer.Supports4444)
+        if (format == (int)AtlasTextureFormat.Bgra4444 && !t._plugin.Coordinator.Replacer.Supports4444)
             ImGui.TextDisabled("The game's graphics device doesn't support BGRA4444; BGRA8888 is used.");
 
         if (changed)
@@ -244,26 +256,12 @@ internal sealed partial class ConfigWindow : Window
             {
                 configuration.Atlas = t._pendingAtlas!.Value;
                 t._pendingAtlas = null;
-                t.SaveConfiguration();
+                t._plugin.SaveConfiguration();
             }
         }
 
         ImGui.SameLine();
         if (ImGui.Button("Reset")) t._pendingAtlas = new AtlasSettings().Clamped();
-    }
-
-    private static void SliderFloat(string label, ref float value, float min, float max, string format, ref bool changed, ref bool active)
-    {
-        changed |= ImGui.SliderFloat(label, ref value, min, max, format);
-        active |= ImGui.IsItemActive();
-    }
-
-    private static T? TakeWhenReleased<T>(ref T? pending, bool active) where T : struct
-    {
-        if (active || pending is not { } value)
-            return null;
-        pending = null;
-        return value;
     }
 
     // Beside the part's checkbox.
@@ -280,8 +278,6 @@ internal sealed partial class ConfigWindow : Window
         if (this._plugin.Configuration.ConfigWindowOpen == open)
             return;
         this._plugin.Configuration.ConfigWindowOpen = open;
-        this.SaveConfiguration();
+        this._plugin.SaveConfiguration();
     }
-
-    private void SaveConfiguration() => this._plugin.SaveConfiguration();
 }

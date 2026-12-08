@@ -71,12 +71,12 @@ internal sealed unsafe class FontReplacer : IDisposable
             this._sized = new(LoadedFontSet.CreateGame(this.Services, true, this.FallbackFonts), this._atlases, this._store, state);
             this._finalizer.Add(() => this._sized.Fonts.Dispose());
             this._copies = this._finalizer.Add(new ReplacementFontTable(this._sized, this._blankTexture, state));
-            this._placer = this._finalizer.Add(new GlyphAtlasPlacer(this._store, this._copies));
+            this._placer = new(this._store, this._copies);
             this._factory = new(this._store, state);
             this._layout = new(this.Services, this._store, this._factory, state);
-            this._fontHooks = this._hooks.Add(
-                new TextLayoutHooks(this._copies, this._sized, this._layout, this._factory, this._placer, this._store, state, this.Context));
-            this._hooks.Add(new GameFontBuildHooks(scope => this.Reset(scope), state));
+            var lookup = new ReplacementGlyphLookup(this._copies, this._sized, this._layout, this._factory, this._placer, this._store, state, this.Context);
+            this._fontHooks = this._hooks.Add(new TextLayoutHooks(this._copies, lookup, this._store, state, this.Context));
+            this._hooks.Add(new GameFontBuildHooks(() => this.Reset(ResetScope.SizedFonts), state));
 
             // Caches built so far hold the game's glyphs.
             this._fontHooks.UpdateFontCaches();
@@ -179,13 +179,13 @@ internal sealed unsafe class FontReplacer : IDisposable
     public void Reset(ResetScope scope, LoadedFontSet? fonts = null)
     {
         if (fonts is not null)
-            scope |= ResetScope.Fonts;
-        if (!scope.HasFlag(ResetScope.Glyphs))
+            scope = scope.Combine(ResetScope.SizedFonts);
+        if (scope < ResetScope.Glyphs)
             return;
 
         // Nothing of ours refers to the glyphs anymore, and they are freed once the game is done with them.
         this._layout.Clear();
-        if (scope.HasFlag(ResetScope.SizedFonts))
+        if (scope >= ResetScope.SizedFonts)
         {
             // The game's textures may have gone too.
             this._placer.ClearAll();
@@ -199,14 +199,14 @@ internal sealed unsafe class FontReplacer : IDisposable
         }
 
         // Copies refer to the old atlases' pages until marked stale below.
-        if (scope.HasFlag(ResetScope.Atlases))
+        if (scope >= ResetScope.Atlases)
             this._atlases.Dispose();
         else
             this._atlases.ClearAll();
 
         if (fonts is not null)
             this._sized.SwapFonts(fonts);
-        if (scope.HasFlag(ResetScope.SizedFonts))
+        if (scope >= ResetScope.SizedFonts)
             this._copies.MarkStale();
         ReplacementFontTable.ForgetPicked();
     }

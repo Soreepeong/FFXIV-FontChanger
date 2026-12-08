@@ -28,7 +28,7 @@ internal sealed unsafe partial class OutlineFaceSource : IFaceSource
     // Null when DirectWrite draws; owned by FreeTypeGlyphRasterizer.
     private readonly FT_FaceRec_* _freeTypeFace;
 
-    private HashSet<Rune>? _codepoints;
+    private RuneRange[]? _codepointRanges;
     private OutlineFaceSource? _italic;
     private bool _italicMade;
     private OutlineFaceSource? _bold;
@@ -47,21 +47,7 @@ internal sealed unsafe partial class OutlineFaceSource : IFaceSource
         this.Transform = def.Transform * font.Transform;
     }
 
-    /// <summary>The DWRITE_MEASURING_MODE of the whole font, which text is shaped and drawn with.</summary>
-    public int MeasureMode
-    {
-        get;
-        set
-        {
-            field = value;
-            if (this._italic is { } italic)
-                italic.MeasureMode = value;
-            if (this._bold is { } bold)
-                bold.MeasureMode = value;
-        }
-    }
-
-    public IEnumerable<Rune> Codepoints => this._codepoints ??= this.ReadCodepoints();
+    public IReadOnlyList<RuneRange> CodepointRanges => this._codepointRanges ??= this.ReadCodepointRanges();
 
     /// <summary>When DirectWrite draws, as its factory is thread safe and the lookup's faces are made behind its lock. FreeType draws behind one lock.</summary>
     public bool RasterizesConcurrently => this._freeTypeFace is null;
@@ -73,8 +59,6 @@ internal sealed unsafe partial class OutlineFaceSource : IFaceSource
     private ResolvedSystemFont Font { get; }
 
     private Matrix2x2 Transform { get; }
-
-    private DirectWriteParams DirectWriteParams => this.Def.DirectWrite with { MeasureMode = this.MeasureMode };
 
     // Not to be sheared again by the game for an italic macro.
     private bool IsSlanted =>
@@ -93,8 +77,6 @@ internal sealed unsafe partial class OutlineFaceSource : IFaceSource
 
         return FromFont(services, def, font, fontName);
     }
-
-    public FontProbe CreateProbe() => new(new(this.Font.Face, true));
 
     public uint GetGlyphId(Rune rune)
     {
@@ -166,11 +148,7 @@ internal sealed unsafe partial class OutlineFaceSource : IFaceSource
         {
             var font = ResolvedSystemFont.Create(this.Services, lookup, this.Def.Source);
             if (font is not null && differs(font))
-            {
-                var made = FromFont(this.Services, this.Def with { Lookup = lookup }, font, this._fontName);
-                made.MeasureMode = this.MeasureMode;
-                return made;
-            }
+                return FromFont(this.Services, this.Def with { Lookup = lookup }, font, this._fontName);
 
             font?.Dispose();
         }
@@ -319,32 +297,41 @@ internal sealed unsafe partial class OutlineFaceSource : IFaceSource
                 count,
                 originX,
                 advance,
-                this.DirectWriteParams,
+                this.Def.DirectWrite,
                 transform);
 
-    private HashSet<Rune> ReadCodepoints()
+    private RuneRange[] ReadCodepointRanges()
     {
-        var res = new HashSet<Rune>();
         var face = this.Font.Face;
         uint count;
         face->GetUnicodeRanges(0, null, &count);
-        var ranges = new DWRITE_UNICODE_RANGE[count];
-        fixed (DWRITE_UNICODE_RANGE* p = ranges)
+        if (count == 0)
+            return [];
+        var raw = new DWRITE_UNICODE_RANGE[count];
+        fixed (DWRITE_UNICODE_RANGE* p = raw)
         {
             if (face->GetUnicodeRanges(count, p, &count).FAILED)
-                return res;
+                return [];
         }
 
-        foreach (var r in ranges.AsSpan(0, (int)count))
+        var res = new List<RuneRange>((int)count);
+        foreach (var r in raw.AsSpan(0, (int)count))
         {
             // Ranges may span surrogates, which aren't codepoints.
-            for (var c = r.first; c <= r.last; c++)
+            if (r.first < 0xD800 && r.last > 0xDFFF)
             {
-                if (Rune.IsValid(c))
-                    res.Add(new(c));
+                res.Add(new(new(r.first), new(0xD7FF)));
+                if (r.last <= 0x10FFFF)
+                    res.Add(new(new(0xE000), new(r.last)));
+                continue;
             }
+
+            var first = r.first is >= 0xD800 and <= 0xDFFF ? 0xE000u : r.first;
+            var last = r.last is >= 0xD800 and <= 0xDFFF ? 0xD7FFu : Math.Min(r.last, 0x10FFFFu);
+            if (first <= last && Rune.IsValid(first) && Rune.IsValid(last))
+                res.Add(new(new(first), new(last)));
         }
 
-        return res;
+        return [.. res];
     }
 }

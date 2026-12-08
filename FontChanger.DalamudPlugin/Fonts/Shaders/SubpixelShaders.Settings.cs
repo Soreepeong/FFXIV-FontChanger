@@ -14,67 +14,65 @@ namespace FontChanger.DalamudPlugin.Fonts.Shaders;
 
 internal sealed partial class SubpixelShaders
 {
-    internal readonly record struct SettingsRecord(SubpixelOrder Order = SubpixelOrder.None, float Level = 1, float Contrast = 0.5f, float Gamma = 1.8f,
-        float GrayscaleContrast = 1)
+    internal readonly record struct SettingsRecord(SubpixelOrder Order, SubpixelRenderingParameters Parameters)
     {
-        public static SettingsRecord FromWindow(nint window) =>
-            FromMonitor(window == 0 ? default : MonitorFromWindow((HWND)window, MONITOR.MONITOR_DEFAULTTONEAREST));
+        public SettingsRecord()
+            : this(SubpixelOrder.None, new())
+        {
+        }
 
-        public static unsafe SettingsRecord From(SubpixelMode mode, SubpixelRenderingParameters clearType, nint window)
+        public static unsafe SettingsRecord FromWindow(IDWriteFactory7* factory, nint window) =>
+            FromMonitor(factory, window == 0 ? default : MonitorFromWindow((HWND)window, MONITOR.MONITOR_DEFAULTTONEAREST));
+
+        public static unsafe SettingsRecord From(IDWriteFactory7* factory, SubpixelMode mode, SubpixelRenderingParameters clearType, nint window)
         {
             switch (mode)
             {
                 case SubpixelMode.System:
-                    var res = FromWindow(window);
+                    var res = FromWindow(factory, window);
                     uint smoothing = 0, type = 0;
                     if (!SystemParametersInfoW(SPI.SPI_GETFONTSMOOTHING, 0, &smoothing, 0) || smoothing == 0
                         || !SystemParametersInfoW(SPI.SPI_GETFONTSMOOTHINGTYPE, 0, &type, 0) || type != FE_FONTSMOOTHINGCLEARTYPE)
                         return res with { Order = SubpixelOrder.None };
                     return res;
                 case SubpixelMode.Rgb or SubpixelMode.Bgr or SubpixelMode.VerticalRgb or SubpixelMode.VerticalBgr:
-                    clearType = clearType.Clamped();
-                    return new()
-                    {
-                        Order = mode switch
+                    return new(
+                        mode switch
                         {
                             SubpixelMode.Rgb => SubpixelOrder.Rgb,
                             SubpixelMode.Bgr => SubpixelOrder.Bgr,
                             SubpixelMode.VerticalRgb => SubpixelOrder.VerticalRgb,
                             _ => SubpixelOrder.VerticalBgr,
                         },
-                        Level = clearType.Level,
-                        Contrast = clearType.Contrast,
-                        Gamma = clearType.Gamma,
-                        GrayscaleContrast = clearType.GrayscaleContrast,
-                    };
+                        clearType.Clamped());
                 default:
                     return new();
             }
         }
 
-        private static unsafe SettingsRecord FromMonitor(nint monitor)
+        private static unsafe SettingsRecord FromMonitor(IDWriteFactory7* factory, nint monitor)
         {
             var res = new SettingsRecord();
             var geometry = DWRITE_PIXEL_GEOMETRY.DWRITE_PIXEL_GEOMETRY_RGB;
             try
             {
-                using var factory = default(MyComPtr<IDWriteFactory7>);
                 using var created = default(MyComPtr<IDWriteRenderingParams>);
                 using var parameters = default(MyComPtr<IDWriteRenderingParams3>);
-                var iid = IID.IID_IDWriteFactory7;
-                DirectX.DWriteCreateFactory(DWRITE_FACTORY_TYPE.DWRITE_FACTORY_TYPE_SHARED, &iid, (IUnknown**)factory.GetAddressOf()).ThrowOnError();
                 if (monitor != 0)
-                    factory.Value->CreateMonitorRenderingParams((HMONITOR)monitor, created.GetAddressOf()).ThrowOnError();
+                    factory->CreateMonitorRenderingParams((HMONITOR)monitor, created.GetAddressOf()).ThrowOnError();
                 else
-                    factory.Value->CreateRenderingParams(created.GetAddressOf()).ThrowOnError();
+                    factory->CreateRenderingParams(created.GetAddressOf()).ThrowOnError();
                 created.CopyTo(parameters.GetAddressOf()).ThrowOnError();
                 geometry = parameters.Value->GetPixelGeometry();
                 res = res with
                 {
-                    Level = Math.Clamp(parameters.Value->GetClearTypeLevel(), 0, 1),
-                    Contrast = Math.Max(parameters.Value->GetEnhancedContrast(), 0),
-                    Gamma = Math.Max(parameters.Value->GetGamma(), 1),
-                    GrayscaleContrast = Math.Max(parameters.Value->GetGrayscaleEnhancedContrast(), 0),
+                    Parameters = new()
+                    {
+                        Level = Math.Clamp(parameters.Value->GetClearTypeLevel(), 0, 1),
+                        Contrast = Math.Max(parameters.Value->GetEnhancedContrast(), 0),
+                        Gamma = Math.Max(parameters.Value->GetGamma(), 1),
+                        GrayscaleContrast = Math.Max(parameters.Value->GetGrayscaleEnhancedContrast(), 0),
+                    },
                 };
             }
             catch (Exception ex)

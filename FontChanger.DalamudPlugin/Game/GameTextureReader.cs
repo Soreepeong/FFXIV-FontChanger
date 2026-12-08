@@ -19,7 +19,7 @@ namespace FontChanger.DalamudPlugin.Game;
 
 /// <summary>Reads the game's textures, each copied to memory at its first read, as each read back waits for the GPU.</summary>
 /// <remarks>Must be used on the thread that calls Present, as it uses the immediate context.</remarks>
-internal sealed unsafe class GameTextureReader : IDisposable
+internal sealed unsafe class GameTextureReader
 {
     private readonly Dictionary<Pointer<KernelTexture>, TextureCopy> _copies = [];
 
@@ -66,8 +66,6 @@ internal sealed unsafe class GameTextureReader : IDisposable
 
     public void Clear() => this._copies.Clear();
 
-    public void Dispose() => this.Clear();
-
     private static int BytesPerTexel(DXGI_FORMAT format) => format switch
     {
         DXGI_FORMAT_B4G4R4A4_UNORM => 2,
@@ -93,8 +91,7 @@ internal sealed unsafe class GameTextureReader : IDisposable
     {
         using var device = resource->GetDevice();
         using var context = default(MyComPtr<ID3D11DeviceContext>);
-        fixed (ID3D11DeviceContext** p = context)
-            device.Value->GetImmediateContext(p);
+        device.Value->GetImmediateContext(context.GetAddressOf());
 
         var stagingDesc = new D3D11_TEXTURE2D_DESC
         {

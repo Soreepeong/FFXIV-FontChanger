@@ -19,15 +19,14 @@ internal sealed unsafe class ReplacementGlyphLookup(
     GlyphAtlasPlacer placer,
     GlyphStore store,
     FrameState state,
-    LayoutContext context,
-    ReplacementGlyphLookup.GameGlyphDelegate gameGlyph)
+    LayoutContext context)
 {
     private readonly UiScaleWrapMeasurer _wrap = new(sized, layout, store, context);
 
     /// <summary>The game's own lookup in a font.</summary>
     public delegate AtkFontManager.Glyph* GameGlyphDelegate(AtkFontManager.FontSet* set, uint utf8Value, AtkFontManager.Font* font);
 
-    public AtkFontManager.Glyph* Get(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info)
+    public AtkFontManager.Glyph* Get(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, GameGlyphDelegate gameGlyph)
     {
         var drawn = this.GetDrawnSized(set, info);
         var wrapping = context.IsWrapMeasure(set);
@@ -35,10 +34,10 @@ internal sealed unsafe class ReplacementGlyphLookup(
         if (glyph is not null)
             return glyph;
 
-        glyph = this.GetCopyGlyph(set, utf8Value, info, drawn, true);
+        glyph = this.GetCopyGlyph(set, utf8Value, info, drawn, true, gameGlyph);
         if (glyph is null)
-            glyph = this.GetMissingGlyph(set, utf8Value, info, drawn);
-        return wrapping ? this._wrap.Widen(this, set, utf8Value, info, drawn, glyph) : glyph;
+            glyph = this.GetMissingGlyph(set, utf8Value, info, drawn, gameGlyph);
+        return wrapping ? this._wrap.Widen(this, set, utf8Value, info, drawn, glyph, gameGlyph) : glyph;
     }
 
     private AtkFontManager.Glyph* WithPixels(AtkFontManager.Glyph* glyph) =>
@@ -50,8 +49,9 @@ internal sealed unsafe class ReplacementGlyphLookup(
     /// <param name="info">The copy.</param>
     /// <param name="font">The sized font to look in.</param>
     /// <param name="shape">Whether the character LayOutCharacter is at gets its shaped cluster's glyph.</param>
+    /// <param name="gameGlyph">The game's own glyph lookup.</param>
     /// <returns>The glyph.</returns>
-    public AtkFontManager.Glyph* GetCopyGlyph(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, SizedFont font, bool shape)
+    public AtkFontManager.Glyph* GetCopyGlyph(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, SizedFont font, bool shape, GameGlyphDelegate gameGlyph)
     {
         // Not for a lookup of the game's fallback characters.
         var p = context.Character;
@@ -78,13 +78,13 @@ internal sealed unsafe class ReplacementGlyphLookup(
         }
 
         if (!font.Glyphs.TryGetValue(utf8Value, out var glyph))
-            glyph = font.Glyphs.Add(utf8Value, this.MakeGlyph(set, utf8Value, info, font));
+            glyph = font.Glyphs.Add(utf8Value, this.MakeGlyph(set, utf8Value, info, font, gameGlyph));
         return glyph.IsNull ? null : this.WithPixels(glyph);
     }
 
     /// <summary>The sized font's own glyph, else a copy of its game fonts' or of the game's lookup's.</summary>
     /// <returns>Held once by the caller, or null if there is none.</returns>
-    private AtkFontManager.Glyph* MakeGlyph(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, SizedFont font)
+    private AtkFontManager.Glyph* MakeGlyph(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, SizedFont font, GameGlyphDelegate gameGlyph)
     {
         try
         {
@@ -131,7 +131,7 @@ internal sealed unsafe class ReplacementGlyphLookup(
         {
             if (context.LineFaceOf(set) is var face && face != TextFace.Default && face != info.Face &&
                 sized.Fonts.HasFonts(face) &&
-                copies.TryGet(copies.GetOrCreate(info.Original, info.HalfPx, face), out var other) &&
+                copies.GetOrCreate(info.Original, info.HalfPx, face) is var other &&
                 other.Sized.Atlas == info.Sized.Atlas)
                 info = other;
             return context.IsBold ? info.GetBold(sized) : info.Sized;
@@ -146,13 +146,13 @@ internal sealed unsafe class ReplacementGlyphLookup(
 
     // LayOutCharacter would take its substitutes from the font's glyph map directly, getting game glyphs of texture indices the
     // copy has no textures of, so the copy's own glyphs of them (else one of no width) are given instead.
-    private AtkFontManager.Glyph* GetMissingGlyph(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, SizedFont drawn)
+    private AtkFontManager.Glyph* GetMissingGlyph(AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, SizedFont drawn, GameGlyphDelegate gameGlyph)
     {
         foreach (var substitute in GameUtf8.MissingGlyphSubstitutes)
         {
             if (utf8Value == substitute)
                 continue;
-            var glyph = this.GetCopyGlyph(set, substitute, info, drawn, true);
+            var glyph = this.GetCopyGlyph(set, substitute, info, drawn, false, gameGlyph);
             if (glyph is not null)
                 return glyph;
         }

@@ -34,13 +34,12 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
     private readonly FrameState _state;
 
     // The settings, with the shader swaps made for them.
-    private SettingsRecord _settings;
+    private SettingsRecord _settings = new();
 
     // From the last BindShaders.
-    private bool _alternate;
     private bool _passActive;
 
-    private readonly DrawStateMemo _last = new();
+    private DrawStateMemo? _last;
     private bool _warnedBlend;
 
     public SubpixelShaders(FrameState state) => this._state = state;
@@ -48,6 +47,8 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
     private delegate void BindShadersDelegate(AtkServer* server, AtkServer.ShaderPass pass, byte alternate);
 
     private delegate void SetDrawStateDelegate(AtkServer* server, AtkServer.DrawState* state, byte divisor);
+
+    public SettingsRecord Settings => Misc.DebugAssertMainThread(this._settings);
 
     public bool Active => Misc.DebugAssertMainThread(this.Enabled);
 
@@ -79,18 +80,18 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
             return;
         try
         {
-            var s = this._settings;
-            foreach (var p in this._passes)
+            var p = this._settings.Parameters;
+            foreach (var pass in this._passes)
             {
-                p.Swap.Ensure(
-                    GetShaderObjectOrNull(server, p.Pass, out var resource),
+                pass.Swap.Ensure(
+                    GetShaderObjectOrNull(server, pass.Pass, out var resource),
                     resource,
-                    p.File,
-                    p.Code,
-                    (ShaderCode.ClearTypeLevelSentinel, s.Level),
-                    (ShaderCode.ContrastSentinel, s.Contrast),
-                    (ShaderCode.GammaSentinel, s.Gamma),
-                    (ShaderCode.GrayscaleContrastSentinel, s.GrayscaleContrast));
+                    pass.File,
+                    pass.Code,
+                    (ShaderCode.ClearTypeLevelSentinel, p.Level),
+                    (ShaderCode.ContrastSentinel, p.Contrast),
+                    (ShaderCode.GammaSentinel, p.Gamma),
+                    (ShaderCode.GrayscaleContrastSentinel, p.GrayscaleContrast));
             }
         }
         catch (Exception ex)
@@ -118,7 +119,7 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
     }
 
     /// <summary>At Present, as the texture of the game's last draw state may be gone by the next frame.</summary>
-    public void ForgetDrawState() => this._last.Has = false;
+    public void ForgetDrawState() => this._last = null;
 
     public void Dispose()
     {
@@ -135,10 +136,10 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
         $"BlendState({(desc.BlendEnable ? "enabled" : "disabled")}" +
         $", op={Describe((D3D11_BLEND_OP)desc.BlendOp)}" +
         $"(src={Describe((D3D11_BLEND)desc.SrcBlend)}" +
-        $", desc={Describe((D3D11_BLEND)desc.DestBlend)}" +
+        $", dest={Describe((D3D11_BLEND)desc.DestBlend)}" +
         $"), alpha={desc.BlendOpAlpha}" +
         $"(src={Describe((D3D11_BLEND)desc.SrcBlendAlpha)}" +
-        $", desc={Describe((D3D11_BLEND)desc.DestBlendAlpha)}" +
+        $", dest={Describe((D3D11_BLEND)desc.DestBlendAlpha)}" +
         $"))";
 
     // TerraFX prefixes each member with its enum's name and an underscore (D3D11_BLEND_ZERO).
@@ -173,10 +174,29 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
     {
         var setDrawState = AtkServer.Addresses.SetDrawState.Value;
         var bindShaders = AtkServer.Addresses.BindShaders.Value;
-        this._setDrawStateHook = Plugin.GameInterop.HookFromAddress<SetDrawStateDelegate>(setDrawState, this.SetDrawStateDetour);
-        this._bindShadersHook = Plugin.GameInterop.HookFromAddress<BindShadersDelegate>(bindShaders, this.BindShadersDetour);
-        this._setDrawStateHook.Enable();
-        this._bindShadersHook.Enable();
+        var setDrawStateHook = Plugin.GameInterop.HookFromAddress<SetDrawStateDelegate>(setDrawState, this.SetDrawStateDetour);
+        try
+        {
+            var bindShadersHook = Plugin.GameInterop.HookFromAddress<BindShadersDelegate>(bindShaders, this.BindShadersDetour);
+            try
+            {
+                setDrawStateHook.Enable();
+                bindShadersHook.Enable();
+            }
+            catch
+            {
+                bindShadersHook.Dispose();
+                throw;
+            }
+
+            this._setDrawStateHook = setDrawStateHook;
+            this._bindShadersHook = bindShadersHook;
+        }
+        catch
+        {
+            setDrawStateHook.Dispose();
+            throw;
+        }
     }
 
     private PassShader? FindPass(AtkServer.ShaderPass pass)
@@ -199,19 +219,18 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
         try
         {
             // The blend is only changed for a pass whose shader is the plugin's, which Ensure gets in.
-            this._alternate = alternate != 0;
-            this._passActive = !this._alternate && this.FindPass(pass) is { } p && p.Swap.IsIn(GetShaderObjectOrNull(server, p.Pass, out _));
+            this._passActive = alternate == 0 && this.FindPass(pass) is { } p && p.Swap.IsIn(GetShaderObjectOrNull(server, p.Pass, out _));
 
             // SetDrawState isn't called when only the pass changes.
-            if (this._last.Has && this._last.Server == server)
+            if (this._last is { } last && last.Server == server)
             {
-                var blend = this.Decide(server, this._last.State, this._last.SubpixelTexture);
-                if (!SameBlend(blend, this._last.Staged))
+                var blend = this.Decide(server, last.State, last.SubpixelTexture);
+                if (!SameBlend(blend, last.Staged))
                 {
-                    var state = this._last.State;
+                    var state = last.State;
                     state.BlendState = blend;
-                    this._setDrawStateHook!.Original(server, &state, this._last.Divisor);
-                    this._last.Staged = blend;
+                    this._setDrawStateHook!.Original(server, &state, last.Divisor);
+                    this._last = new(last.Server, last.State, last.Divisor, last.SubpixelTexture, blend);
                 }
             }
         }
@@ -224,7 +243,7 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
     /// <summary>Off at once, and the failure keeps it off until the plugin is loaded again.</summary>
     private void Fail(Exception ex)
     {
-        this._settings = default;
+        this._settings = new();
         this.RestoreAndReleaseAll();
         this._state.Fail(PluginFeature.Subpixel, ex, "Subpixel text failed");
     }
@@ -238,13 +257,9 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
             return;
         }
 
-        this._last.Server = server;
-        this._last.State = *state;
-        this._last.Divisor = divisor;
-        this._last.SubpixelTexture = state->Texture is not null && (state->Texture->ActualWidth & 1) != 0;
-        this._last.Has = true;
-        var blend = this.Decide(server, *state, this._last.SubpixelTexture);
-        this._last.Staged = blend;
+        var subpixelTexture = state->Texture is not null && (state->Texture->ActualWidth & 1) != 0;
+        var blend = this.Decide(server, *state, subpixelTexture);
+        this._last = new(server, *state, divisor, subpixelTexture, blend);
         if (SameBlend(blend, state->BlendState))
         {
             this._setDrawStateHook!.Original(server, state, divisor);
@@ -260,7 +275,7 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
     private PackedBlendStateDesc Decide(AtkServer* server, in AtkServer.DrawState state, bool subpixelTexture)
     {
         var value = state.BlendState;
-        if (!this.Enabled || !this._passActive || this._alternate || !subpixelTexture)
+        if (!this.Enabled || !this._passActive || !subpixelTexture)
             return value;
 
         if (state.BlendState.SrcBlend != (byte)D3D11_BLEND.D3D11_BLEND_SRC_ALPHA)
@@ -297,15 +312,17 @@ internal sealed unsafe partial class SubpixelShaders : IDisposable
     }
 
     /// <summary>The game's last SetDrawState, valid until the frame ends.</summary>
-    private sealed class DrawStateMemo
+    private readonly struct DrawStateMemo(
+        AtkServer* server,
+        AtkServer.DrawState state,
+        byte divisor,
+        bool subpixelTexture,
+        PackedBlendStateDesc staged)
     {
-        public bool Has;
-        public AtkServer* Server;
-        public AtkServer.DrawState State;
-        public byte Divisor = 1;
-        public bool SubpixelTexture;
-
-        // The blend state given to the game for it.
-        public PackedBlendStateDesc Staged;
+        public readonly AtkServer* Server = server;
+        public readonly AtkServer.DrawState State = state;
+        public readonly byte Divisor = divisor;
+        public readonly bool SubpixelTexture = subpixelTexture;
+        public readonly PackedBlendStateDesc Staged = staged;
     }
 }

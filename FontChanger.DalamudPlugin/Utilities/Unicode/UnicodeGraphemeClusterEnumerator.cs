@@ -15,6 +15,7 @@ public ref struct UnicodeGraphemeClusterEnumerator
     private readonly int dataLength;
 
     private UtfEnumerator enumerator;
+    private bool finished;
 
     // Whether a character was read: the text isn't empty (GB1, GB2).
     private bool started;
@@ -32,11 +33,10 @@ public ref struct UnicodeGraphemeClusterEnumerator
     private bool afterLinker;
 
     /// <summary>Initializes a new instance of the <see cref="UnicodeGraphemeClusterEnumerator"/> struct.</summary>
-    /// <param name="data">UTF-N byte sequence.</param>
-    /// <param name="enumeratorFlags">Flags to pass to sub-enumerator.</param>
-    public UnicodeGraphemeClusterEnumerator(ReadOnlySpan<byte> data, UtfEnumeratorFlags enumeratorFlags = UtfEnumeratorFlags.Default)
+    /// <param name="data">UTF-8 byte sequence.</param>
+    public UnicodeGraphemeClusterEnumerator(ReadOnlySpan<byte> data)
     {
-        this.enumerator = UtfEnumerator.From(data, enumeratorFlags);
+        this.enumerator = UtfEnumerator.From(data, UtfEnumeratorFlags.Default);
         this.dataLength = data.Length;
     }
 
@@ -55,13 +55,10 @@ public ref struct UnicodeGraphemeClusterEnumerator
     /// <summary>Gets the byte offset of the current boundary in the original byte span.</summary>
     public int Current { get; private set; }
 
-    /// <summary>Gets a value indicating whether the end of the underlying span has been reached.</summary>
-    public bool Finished { get; private set; }
-
     /// <inheritdoc cref="IEnumerator.MoveNext"/>
     public bool MoveNext()
     {
-        if (this.Finished)
+        if (this.finished)
             return false;
 
         while (this.enumerator.MoveNext())
@@ -80,7 +77,7 @@ public ref struct UnicodeGraphemeClusterEnumerator
         }
 
         // GB1, GB2 Break at the start and end of text, unless the text is empty.
-        this.Finished = true;
+        this.finished = true;
         if (!this.started)
             return false;
         this.Current = this.dataLength;

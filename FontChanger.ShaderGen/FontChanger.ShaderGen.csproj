@@ -17,14 +17,4 @@
     <!-- The plugin's patching of the shaders' settings, checked against the compiler on every build. -->
     <Compile Include="..\FontChanger.DalamudPlugin\Fonts\Shaders\ShaderCode.cs" Link="ShaderCode.cs" />
   </ItemGroup>
-  <ItemGroup>
-    <Content Include="obj\Debug\net10.0\apphost.exe" />
-    <Content Include="obj\Debug\net10.0\FontChanger.ShaderGen.csproj.CoreCompileInputs.cache" />
-    <Content Include="obj\Debug\net10.0\FontChanger.ShaderGen.csproj.FileListAbsolute.txt" />
-    <Content Include="obj\Debug\net10.0\FontChanger.ShaderGen.dll" />
-    <Content Include="obj\Debug\net10.0\FontChanger.ShaderGen.genruntimeconfig.cache" />
-    <Content Include="obj\Debug\net10.0\FontChanger.ShaderGen.pdb" />
-    <Content Include="obj\Debug\net10.0\FontChanger.ShaderGen.sourcelink.json" />
-    <Content Include="obj\rider.project.model.nuget.info" />
-  </ItemGroup>
 </Project>

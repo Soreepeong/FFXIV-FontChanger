@@ -431,10 +431,7 @@ internal sealed unsafe class Shaper(DirectWriteTextAnalyzer analyzer, ClusterGly
             var c = clusters[i];
 
             // A ligature's text elements share its advance evenly, so that the caret and selection can stop inside it.
-            ctx.ElementStarts.Clear();
-            for (var t = c.TextStart; t < c.TextEnd; t += ctx.NextGrapheme(t, c.TextEnd))
-                ctx.ElementStarts.Add(t);
-            var elements = ctx.ElementStarts.Count;
+            var elements = CollectElements(ctx, c);
 
             var cell = default(Pointer<AtkFontManager.Glyph>);
             var advance = 0;
@@ -482,10 +479,7 @@ internal sealed unsafe class Shaper(DirectWriteTextAnalyzer analyzer, ClusterGly
             if (i == 0 || clusters[i - 1].Missing)
                 advance += margin;
 
-            ctx.ElementStarts.Clear();
-            for (var t = c.TextStart; t < c.TextEnd; t += ctx.NextGrapheme(t, c.TextEnd))
-                ctx.ElementStarts.Add(t);
-            var elements = ctx.ElementStarts.Count;
+            var elements = CollectElements(ctx, c);
             var element = 0;
             for (var t = c.TextStart; t < c.TextEnd; t++)
             {
@@ -497,6 +491,16 @@ internal sealed unsafe class Shaper(DirectWriteTextAnalyzer analyzer, ClusterGly
                     advances[b] = t == c.TextStart || startsElement ? Share(advance, elements, element) : 0;
             }
         }
+    }
+
+    private static int CollectElements(ShapingContext ctx, PlacedCluster c)
+    {
+        if (c.TextEnd - c.TextStart <= 1)
+            return 1;
+        ctx.ElementStarts.Clear();
+        for (var t = c.TextStart; t < c.TextEnd; t += ctx.NextGrapheme(t, c.TextEnd))
+            ctx.ElementStarts.Add(t);
+        return ctx.ElementStarts.Count;
     }
 
     // A ligature's text elements share its advance evenly.

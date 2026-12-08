@@ -13,30 +13,26 @@ internal sealed class LoadedFontSet : IDisposable
 {
     private bool? _hasNamePlateFaces;
 
-    private LoadedFontSet()
-    {
-    }
+    private LoadedFontSet(FaceSourceCache sources) => this.Sources = sources;
 
-    public FaceSourceCache Sources { get; } = new();
+    public FaceSourceCache Sources { get; }
 
     /// <summary>Gets the font of the game fonts the preset has no font of.</summary>
     public LoadedFont Game { get; private set; } = null!;
 
-    public Dictionary<string, LoadedFont> Preset { get; } = new(StringComparer.OrdinalIgnoreCase);
-
     public Dictionary<TextFace, Dictionary<string, LoadedFont>> Faces { get; } = [];
 
-    private IEnumerable<LoadedFont> All => this.Preset.Values.Concat(this.Faces.Values.SelectMany(f => f.Values)).Append(this.Game);
+    private IEnumerable<LoadedFont> All => this.Faces.Values.SelectMany(f => f.Values).Append(this.Game);
 
     /// <summary>Only the game font's, to which the others are added.</summary>
-    public static LoadedFontSet CreateGame(DirectWriteServices services, bool systemFallback, SystemFallbackFonts fallbackFonts)
+    public static LoadedFontSet CreateGame(DirectWriteServices services, bool systemFallback, SystemFallbackFonts fallbackFonts, FaceSourceCache? sources = null)
     {
-        var set = new LoadedFontSet();
+        var set = new LoadedFontSet(sources ?? new());
         set.Game = LoadedFont.CreateGame(services, systemFallback, fallbackFonts, set.Sources);
         return set;
     }
 
-    public bool HasOwnFonts(TextFace face) => this.Faces.ContainsKey(face);
+    public bool HasOwnFonts(TextFace face) => face != TextFace.Default && this.Faces.ContainsKey(face);
 
     // A plate whose own face has no fonts still picks a copy in the nameplates' atlas, which its title's glyphs must be in. The faces
     // are complete once the set is handed to the main thread.
@@ -54,13 +50,14 @@ internal sealed class LoadedFontSet : IDisposable
 
     public LoadedFont FontOf(string fontName, TextFace face)
     {
-        for (; face != TextFace.Default; face = TextFaceNames.FallbackOf(face))
+        while (true)
         {
             if (this.Faces.TryGetValue(face, out var fonts) && fonts.GetValueOrDefault(fontName) is { } font)
                 return font;
+            if (face == TextFace.Default)
+                return this.Game;
+            face = TextFaceNames.FallbackOf(face);
         }
-
-        return this.Preset.GetValueOrDefault(fontName) ?? this.Game;
     }
 
     /// <summary>A game font was rebuilt, possibly from another file.</summary>
@@ -70,10 +67,5 @@ internal sealed class LoadedFontSet : IDisposable
             font.ForgetGameFonts();
     }
 
-    public void Dispose()
-    {
-        foreach (var font in this.All)
-            font.Dispose();
-        this.Sources.Dispose();
-    }
+    public void Dispose() => this.Sources.Dispose();
 }

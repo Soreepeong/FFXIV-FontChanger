@@ -115,7 +115,7 @@ internal sealed unsafe partial class OutlineFaceSource
         }
         else
         {
-            bounds = this.Services.DirectWrite.GetRunBounds(this.Font.GetFace(size), size, &glyph, &advance, &offset, 1, this.DirectWriteParams, transform);
+            bounds = this.Services.DirectWrite.GetRunBounds(this.Font.GetFace(size), size, &glyph, &advance, &offset, 1, this.Def.DirectWrite, transform);
         }
 
         return bounds.right <= bounds.left || bounds.bottom <= bounds.top ? null : (bounds.top, bounds.bottom);

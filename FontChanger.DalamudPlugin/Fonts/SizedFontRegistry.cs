@@ -82,7 +82,7 @@ internal sealed unsafe class SizedFontRegistry(LoadedFontSet fonts, FamilyAtlase
                 face == TextFace.Default ? Preset.FamilyOf(fontName)
                 : TextFaceNames.IsNamePlates(face) ? TextFaceNames.NamePlates
                 : TextFaceNames.NameOf(face));
-            sized = new(font, px, ascent, lineHeight, game, atlas, fonts.Select(f => (f.Font, f.Game)).ToList(), bold, state);
+            sized = new(px, ascent, lineHeight, atlas, fonts.Select(f => (f.Font, f.Game)).ToList(), bold, state);
             this._sizedFonts.Add(key, sized);
         }
 
@@ -99,17 +99,17 @@ internal sealed unsafe class SizedFontRegistry(LoadedFontSet fonts, FamilyAtlase
 
         var used = new List<long>(count);
         foreach (var sized in this._sizedFonts.Values)
-            sized.CollectUsed(used);
+            sized.Glyphs.CollectUsed(used);
         var threshold = AgedMap.Threshold(used, GlyphCapacity, state.Frame);
         foreach (var sized in this._sizedFonts.Values)
-            sized.ReleaseGlyphsUsedBefore(threshold, store.ReleaseAction);
+            sized.Glyphs.DropUsedBefore(threshold, null, store.ReleaseAction);
         this._sweepAt = AgedMap.NextSweepAt(this.CountGlyphs(), GlyphCapacity);
     }
 
     public void ReleaseAllGlyphs()
     {
         foreach (var sized in this._sizedFonts.Values)
-            sized.ReleaseGlyphs(store.ReleaseAction);
+            sized.Glyphs.Clear(store.ReleaseAction);
     }
 
     /// <summary>Lets go of their glyphs first.</summary>
@@ -133,7 +133,7 @@ internal sealed unsafe class SizedFontRegistry(LoadedFontSet fonts, FamilyAtlase
     {
         var count = 0;
         foreach (var sized in this._sizedFonts.Values)
-            count += sized.GlyphCount;
+            count += sized.Glyphs.Count;
         return count;
     }
 }

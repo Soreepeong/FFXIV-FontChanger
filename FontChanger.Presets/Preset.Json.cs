@@ -32,11 +32,7 @@ public sealed partial class Preset
         var fonts = new Dictionary<string, Font>(StringComparer.OrdinalIgnoreCase);
 
         var directory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? string.Empty;
-        if (root.TryGetProperty("fonts", out _) || root.TryGetProperty(LegacyFontsKey, out _))
-        {
-            ReadFontSet(root, fonts, directory);
-        }
-        else if (root.TryGetArray("fontSets", out var sets))
+        if (!ReadFontSet(root, fonts, directory) && root.TryGetArray("fontSets", out var sets))
         {
             foreach (var set in sets.EnumerateArray())
                 ReadFontSet(set, fonts, directory);
@@ -47,16 +43,18 @@ public sealed partial class Preset
         return new(fonts);
     }
 
-    private static void ReadFontSet(JsonElement set, Dictionary<string, Font> fonts, string directory)
+    private static bool ReadFontSet(JsonElement set, Dictionary<string, Font> fonts, string directory)
     {
         if (!set.TryGetArray("fonts", out var list) && !set.TryGetArray(LegacyFontsKey, out list))
-            return;
+            return false;
         foreach (var font in list.EnumerateArray())
         {
             var def = ReadFont(font, directory);
             if (def.Name.Length != 0)
                 fonts.TryAdd(def.Name, def);
         }
+
+        return true;
     }
 
     private static Font ReadFont(JsonElement json, string directory)
@@ -201,7 +199,9 @@ public sealed partial class Preset
             if (m.ValueKind != JsonValueKind.Object)
                 continue;
 
-            if (m.GetPropertyStringOrDefault("shape") is { Length: > 0 } shape && !GlyphMergeShapes.IsKnown(shape))
+            var shapeName = m.GetPropertyStringOrDefault("shape");
+            var shape = GlyphMergeShape.Box;
+            if (shapeName.Length > 0 && !GlyphMergeShapes.TryGetShape(shapeName, out shape))
                 continue;
 
             (float, float, float, float)? area = null;
@@ -214,7 +214,7 @@ public sealed partial class Preset
             }
 
             var mapping = new GlyphMergeMapping(
-                GlyphMergeShapes.ShapeOf(m.GetPropertyStringOrDefault("shape")),
+                shape,
                 m.GetPropertyStringOrDefault("textMode") == "difference"
                     ? GlyphMergeTextMode.Difference
                     : GlyphMergeTextMode.Subtract,

@@ -47,7 +47,7 @@ internal sealed unsafe class PixelShaderSwap
             return;
 
         var game = (ID3D11PixelShader*)current->DirectXObject;
-        if (game is null || resource is null || !resource->FileName.EndsWithAsciiIgnoreCase(file))
+        if (game is null || resource is null || !EndsWithAsciiIgnoreCase(resource->FileName, file))
             return;
 
         if (!this._pluginShader)
@@ -55,7 +55,7 @@ internal sealed unsafe class PixelShaderSwap
             var bytes = ShaderCode.Read(code);
             if (!ShaderCode.PatchConstants(bytes, constants))
                 Plugin.Log.Warning("Placeholder variables missing or repeated: {name}", code);
-            this._pluginShader.Attach(CreateShader(game, bytes).Detach());
+            this._pluginShader.Attach(CreateShader(game, bytes));
         }
 
         var slot = Slot(current);
@@ -79,14 +79,17 @@ internal sealed unsafe class PixelShaderSwap
     }
 
     /// <summary><paramref name="game"/> gives the device, which must be the one the game draws with.</summary>
-    private static MyComPtr<ID3D11PixelShader> CreateShader(ID3D11PixelShader* game, byte[] code)
+    private static ID3D11PixelShader* CreateShader(ID3D11PixelShader* game, byte[] code)
     {
         using var device = game->GetDevice();
-        var shader = default(MyComPtr<ID3D11PixelShader>);
+        ID3D11PixelShader* shader = null;
         fixed (byte* bytes = code)
-            device.Value->CreatePixelShader(bytes, (nuint)code.Length, null, shader.GetAddressOf()).ThrowOnError();
+            device.Value->CreatePixelShader(bytes, (nuint)code.Length, null, &shader).ThrowOnError();
         return shader;
     }
+
+    private static bool EndsWithAsciiIgnoreCase(in FFXIVClientStructs.STD.StdString text, ReadOnlySpan<char> suffix) =>
+        text.Length >= (ulong)suffix.Length && System.Text.Ascii.EqualsIgnoreCase(text.AsSpan((long)text.Length - suffix.Length, suffix.Length), suffix);
 
     private static ID3D11PixelShader** Slot(PixelShader* target) => (ID3D11PixelShader**)&target->DirectXObject;
 

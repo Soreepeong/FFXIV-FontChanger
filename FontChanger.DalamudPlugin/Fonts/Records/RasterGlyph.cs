@@ -156,6 +156,8 @@ internal readonly record struct RasterGlyph(int Advance, int Left, int Top, int 
 
     public RasterGlyph Reboxed(int left, int top, int width, int height)
     {
+        if (this.Alpha.Length == 0 && this.Lcd is null)
+            return this with { Left = left, Top = top, Width = width, Height = height };
         var alpha = new byte[width * height];
         var lcd = this.Lcd is null ? null : new byte[width * height * 3];
         int x1 = Math.Max(left, this.Left), x2 = Math.Min(left + width, this.Left + this.Width);
@@ -226,7 +228,7 @@ internal readonly record struct RasterGlyph(int Advance, int Left, int Top, int 
 
     public static byte[]? GammaTable(float gamma) => gamma != 1 && gamma > 0 ? CoverageTable(1 / gamma) : null;
 
-    public static byte[] CoverageTable(float exponent)
+    private static byte[] CoverageTable(float exponent)
     {
         var table = new byte[256];
         for (var i = 0; i < 256; i++)

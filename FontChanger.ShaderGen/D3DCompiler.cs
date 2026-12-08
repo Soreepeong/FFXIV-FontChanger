@@ -7,6 +7,7 @@ namespace FontChanger.ShaderGen;
 internal static unsafe partial class D3DCompiler
 {
     private const uint OptimizationLevel3 = 1 << 15;
+    private static readonly nint StandardFileInclude = 1;
 
     public static bool Compile(byte[] source, string name, string entry, string target, out byte[] code, out string messages)
     {
@@ -14,7 +15,7 @@ internal static unsafe partial class D3DCompiler
         void* errorBlob = null;
         try
         {
-            var hr = D3DCompile(source, (nuint)source.Length, name, 0, 0, entry, target, OptimizationLevel3, 0, &codeBlob, &errorBlob);
+            var hr = D3DCompile(source, (nuint)source.Length, name, 0, StandardFileInclude, entry, target, OptimizationLevel3, 0, &codeBlob, &errorBlob);
             messages = errorBlob is null ? string.Empty : Encoding.UTF8.GetString(BlobBytes(errorBlob)).TrimEnd('\0', '\r', '\n');
             code = hr >= 0 && codeBlob is not null ? BlobBytes(codeBlob) : [];
             return hr >= 0;

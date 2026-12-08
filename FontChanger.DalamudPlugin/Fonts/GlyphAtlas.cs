@@ -118,7 +118,7 @@ internal sealed unsafe class GlyphAtlas : IDisposable
         p.MarkDirty(x, y, x + width, y + height);
     }
 
-    private long DrawnOf(int plane) => this._pages[plane / PlanesPerPage].Drawn[plane % PlanesPerPage];
+    private long DrawnOf(int plane) => this._pages[plane / PlanesPerPage].Planes[plane % PlanesPerPage].Drawn;
 
     public static byte Get4444(ushort texel, int plane) => (byte)(((texel >> Bgra4444ChannelShifts[plane]) & 0xF) * 17);
 
@@ -143,11 +143,14 @@ internal sealed unsafe class GlyphAtlas : IDisposable
         Misc.DebugAssertMainThread();
         foreach (var p in this._pages)
         {
-            p.CursorsPerPlane.AsSpan().Clear();
             for (var i = 0; i < PlanesPerPage; i++)
-                p.Generations[i]++;
-            p.Recycled.AsSpan().Fill(true);
-            p.Drawn.AsSpan().Clear();
+            {
+                ref var plane = ref p.Planes[i];
+                plane.Cursor = default;
+                plane.Generation++;
+                plane.Recycled = true;
+                plane.Drawn = 0;
+            }
         }
 
         this._current = this.FirstPlane;
@@ -169,11 +172,10 @@ internal sealed unsafe class GlyphAtlas : IDisposable
                 victim = i;
         }
 
-        var p = this._pages[victim / PlanesPerPage];
-        var plane = victim % PlanesPerPage;
-        p.CursorsPerPlane[plane] = default;
-        p.Generations[plane]++;
-        p.Recycled[plane] = true;
+        ref var plane = ref this._pages[victim / PlanesPerPage].Planes[victim % PlanesPerPage];
+        plane.Cursor = default;
+        plane.Generation++;
+        plane.Recycled = true;
         this._current = victim;
         return victim;
     }
@@ -182,10 +184,10 @@ internal sealed unsafe class GlyphAtlas : IDisposable
     /// <returns>False if <paramref name="generation"/> is no longer the plane's, as it was reused since.</returns>
     public bool Touch(int page, int plane, uint generation, long frame)
     {
-        var p = this._pages[page];
-        if (p.Generations[plane] != generation)
+        ref var state = ref this._pages[page].Planes[plane];
+        if (state.Generation != generation)
             return false;
-        p.Drawn[plane] = frame;
+        state.Drawn = frame;
         return true;
     }
 
@@ -203,17 +205,18 @@ internal sealed unsafe class GlyphAtlas : IDisposable
         while (true)
         {
             var page = this._current / PlanesPerPage;
-            var plane = this._current % PlanesPerPage;
+            var planeIndex = this._current % PlanesPerPage;
             var p = this._pages[page];
-            ref var s = ref p.CursorsPerPlane[plane];
+            ref var plane = ref p.Planes[planeIndex];
+            ref var s = ref plane.Cursor;
             if (s.X + w > this.Width)
                 s = new() { Y = s.Y + s.Height };
             if (s.Y + h <= this.Height)
             {
-                res = new(page, plane, s.X + Padding, s.Y + Padding, p.Generations[plane]);
-                if (p.Recycled[plane])
-                    this.ZeroRect(p, plane, s.X, s.Y, w, h);
-                p.Drawn[plane] = frame;
+                res = new(page, planeIndex, s.X + Padding, s.Y + Padding, plane.Generation);
+                if (plane.Recycled)
+                    this.ZeroRect(p, planeIndex, s.X, s.Y, w, h);
+                plane.Drawn = frame;
                 s.X += w;
                 s.Height = Math.Max(s.Height, h);
                 return this._pages.Count != pages ? AllocationResult.PlacedOnNewPage : AllocationResult.Placed;
@@ -360,16 +363,7 @@ internal sealed unsafe class GlyphAtlas : IDisposable
 
         public byte* Shadow { get; private set; }
 
-        public RowCursor[] CursorsPerPlane { get; } = new RowCursor[PlanesPerPage];
-
-        /// <summary>Bumped each time the plane is emptied or reused.</summary>
-        public uint[] Generations { get; } = new uint[PlanesPerPage];
-
-        /// <summary>Reused or cleared, keeping its earlier pixels where nothing was placed since.</summary>
-        public bool[] Recycled { get; } = new bool[PlanesPerPage];
-
-        /// <summary>The frame a glyph in the plane was last drawn or placed in.</summary>
-        public long[] Drawn { get; } = new long[PlanesPerPage];
+        public PlaneState[] Planes { get; } = new PlaneState[PlanesPerPage];
 
         public int DirtyLeft { get; private set; }
 
@@ -405,6 +399,14 @@ internal sealed unsafe class GlyphAtlas : IDisposable
         }
 
         public record struct RowCursor(int X, int Y, int Height);
+
+        public struct PlaneState
+        {
+            public RowCursor Cursor;
+            public uint Generation;
+            public bool Recycled;
+            public long Drawn;
+        }
     }
 
     /// <summary>Where a glyph was placed.</summary>

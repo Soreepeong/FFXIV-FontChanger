@@ -55,7 +55,13 @@ internal sealed unsafe class UiScaleWrapMeasurer(SizedFontRegistry sized, Shaped
     /// <param name="glyph">The character's glyph at the largest scale.</param>
     /// <returns>The glyph to measure with.</returns>
     public AtkFontManager.Glyph* Widen(
-        ReplacementGlyphLookup lookup, AtkFontManager.FontSet* set, uint utf8Value, ReplacementFont info, SizedFont drawn, AtkFontManager.Glyph* glyph)
+        ReplacementGlyphLookup lookup,
+        AtkFontManager.FontSet* set,
+        uint utf8Value,
+        ReplacementFont info,
+        SizedFont drawn,
+        AtkFontManager.Glyph* glyph,
+        ReplacementGlyphLookup.GameGlyphDelegate gameGlyph)
     {
         if (glyph is null || glyph == store.EmptyGlyph)
             return glyph;
@@ -69,7 +75,7 @@ internal sealed unsafe class UiScaleWrapMeasurer(SizedFontRegistry sized, Shaped
             var sizes = this.GetSizes(set, info, drawn);
             for (var i = 0; i < sizes.Length - 1; i++)
             {
-                var other = lookup.GetCopyGlyph(set, utf8Value, info, sizes[i], false);
+                var other = lookup.GetCopyGlyph(set, utf8Value, info, sizes[i], false, gameGlyph);
                 if (other is not null && other != store.EmptyGlyph)
                     widest = Math.Max(widest, (int)MathF.Ceiling((other->Width + other->OffsetX) * largest / Scales[i]));
             }

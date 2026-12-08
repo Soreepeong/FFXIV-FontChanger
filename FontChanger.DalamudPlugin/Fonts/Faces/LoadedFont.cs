@@ -23,14 +23,14 @@ namespace FontChanger.DalamudPlugin.Fonts.Faces;
 /// As xivres merged_fixed_size_font, elements take codepoints in order: AddNew those no earlier element has, AddAll any,
 /// Replace only those an earlier element has.
 /// </summary>
-internal sealed unsafe class LoadedFont : IDisposable
+internal sealed unsafe class LoadedFont
 {
     private readonly DirectWriteServices _services;
     private readonly Font _def;
     private readonly SystemFallbackFonts _fallbackFonts;
     private readonly bool _systemFallback;
 
-    // Shared by the fonts made together, and owns their sources.
+    // Shared by the fonts made together, and owns their sources and probes.
     private readonly FaceSourceCache _sources;
 
     // The font's sizes are relative to its first element's.
@@ -45,11 +45,9 @@ internal sealed unsafe class LoadedFont : IDisposable
     private readonly LoadedFontElement _gameElement;
     private readonly Dictionary<(string Family, int Weight, int Stretch, int Style, float Scale), LoadedFontElement> _fallbackElements = [];
 
-    // Fallback fonts fitted as chain items would be, on the first character each draws, and what fitting them opens.
+    // Fallback fonts fitted as chain items would be, on the first character each draws.
     private readonly Dictionary<(string Family, int Weight, int Stretch, int Style), LoadedFontElement[]> _fittedFallback = [];
-    private readonly Dictionary<(string Family, int Weight, int Stretch, int Style), FontProbe?> _probes = [];
     private IFontProbe? _drawnProbe;
-    private (IFontProbe? Probe, bool Opened) _gameProbe;
     private readonly Dictionary<(Pointer<AtkFontManager.Font> Game, Rune Rune), LoadedFontElement?> _elementCache = [];
     private readonly Dictionary<(float Px, Pointer<AtkFontManager.Font> Game), FontAlignment> _alignments = [];
     private int? _ownCodepointCount;
@@ -66,7 +64,7 @@ internal sealed unsafe class LoadedFont : IDisposable
         this._gameElement = new(new() { Size = this._referenceSize, Source = ElementSource.Game }, null, this._referenceSize);
 
         // The first installed font's measuring mode is known before the sources are made with it, as shared sources can't change it afterwards.
-        var installed = def.Elements.Select(e => e.Source is ElementSource.DirectWrite or ElementSource.FreeType && IsInstalled(services, e.Lookup)).ToArray();
+        var installed = def.Elements.Select(e => e.Source is ElementSource.DirectWrite or ElementSource.FreeType && services.HasFamily(e.Lookup.FamilyName)).ToArray();
         var first = Array.IndexOf(installed, true);
         this._measureMode = first < 0 ? 0 : def.Elements[first].DirectWrite.MeasureMode;
 
@@ -99,14 +97,6 @@ internal sealed unsafe class LoadedFont : IDisposable
     {
         var element = new FontElement { Size = 1, Source = ElementSource.Game, Ranges = RuneRange.From(0, 0x10FFFF) };
         return new(services, new() { Name = "(game)", Elements = [element] }, systemFallback, fallbackFonts, sources);
-    }
-
-    /// <summary>The sources are left to the <see cref="FaceSourceCache"/>.</summary>
-    public void Dispose()
-    {
-        foreach (var p in this._probes.Values)
-            p?.Dispose();
-        this._probes.Clear();
     }
 
     /// <summary>A game font was rebuilt, possibly from another file, so which of its glyphs exist is looked up again.</summary>
@@ -207,14 +197,6 @@ internal sealed unsafe class LoadedFont : IDisposable
         return true;
     }
 
-    private static bool IsInstalled(DirectWriteServices services, LookupStruct lookup)
-    {
-        if (!services.TryFindFont(lookup, out var match))
-            return false;
-        match.Dispose();
-        return true;
-    }
-
     /// <summary>As FontChanger's FontElement::GetBaseFont; null for the replaced game font.</summary>
     private IFaceSource? CreateSource(FontElement def)
     {
@@ -223,43 +205,31 @@ internal sealed unsafe class LoadedFont : IDisposable
         if (def is { Source: ElementSource.Game, Lookup.FamilyName.Length: 0 })
             return null;
 
+        def = def with { DirectWrite = def.DirectWrite with { MeasureMode = this._measureMode } };
         var fontName = this._def.Name;
         var source = this._sources.GetOrCreate(
             def,
-            this._measureMode,
-            () => {
-                IFaceSource made = def.Source switch
-                {
-                    ElementSource.Game => (IFaceSource?)GameFontDataFaceSource.Create(def, fontName) ?? new EmptyFaceSource(def.Size, def.EmptyAscent, def.EmptyLineHeight),
-                    ElementSource.DirectWrite or ElementSource.FreeType => (IFaceSource?)OutlineFaceSource.Create(this._services, def, fontName) ?? new EmptyFaceSource(0, 0, 0),
-                    ElementSource.GlyphImages => ImageFaceSource.Create(def, this._services.Images),
-                    _ => new EmptyFaceSource(def.Size, def.EmptyAscent, def.EmptyLineHeight),
-                };
-                made.MeasureMode = this._measureMode;
-                return made;
+            () => def.Source switch
+            {
+                ElementSource.Game => (IFaceSource?)GameFontDataFaceSource.Create(def, this._sources, fontName) ?? new EmptyFaceSource(def.Size, def.EmptyAscent, def.EmptyLineHeight),
+                ElementSource.DirectWrite or ElementSource.FreeType => (IFaceSource?)OutlineFaceSource.Create(this._services, def, fontName) ?? new EmptyFaceSource(0, 0, 0),
+                ElementSource.GlyphImages => ImageFaceSource.Create(def, this._services.Images),
+                _ => new EmptyFaceSource(def.Size, def.EmptyAscent, def.EmptyLineHeight),
             })!;
 
         // As in FontChanger, glyphs are merged only around fonts that draw outlines or images.
         if (def.GlyphMerging is not { } merging || def.Source is not (ElementSource.DirectWrite or ElementSource.FreeType or ElementSource.GlyphImages))
             return source;
-        var merged = this._sources.Own(MergedGlyphFaceSource.Create(source, def, merging, this._services, fontName));
-        merged.MeasureMode = this._measureMode;
-        return merged;
+        return this._sources.Own(MergedGlyphFaceSource.Create(source, def, merging, this._services, fontName));
     }
 
     // The size of the game font of the font's name; 0 if there is none.
-    private float GetGameSize() =>
-        Math.Max(
-            0,
-            GameFontTable.FontNamesOf(Preset.FamilyOf(this._def.Name))
-                     .FirstOrDefault(f => string.Equals(f.Name, this._def.Name, StringComparison.OrdinalIgnoreCase))
-                     .Size);
+    private float GetGameSize() => GameFontTable.TryGetSize(this._def.Name, out var size) ? size : 0;
 
     /// <summary>Returns the drawn probe.</summary>
     private IFontProbe OpenFittingProbes()
     {
-        if (!this._gameProbe.Opened)
-            this._gameProbe = (GameFontProbe.Open(this._def.Name), true);
+        _ = this._sources.GetGameProbe(this._def.Name);
         return this._drawnProbe ??= FontsFromSystemFont.ProbeFont(this._def, this.TryOpenProbe);
     }
 
@@ -289,19 +259,18 @@ internal sealed unsafe class LoadedFont : IDisposable
 
     private int CountOwnCodepoints()
     {
-        var drawn = new HashSet<Rune>();
+        var ranges = new List<RuneRange>();
         foreach (var e in this._elements)
         {
-            if (e.Source is not { } source)
+            if (e.Source is not { } source || source.CodepointRanges.Count == 0 || e.Def.Ranges.Count == 0)
                 continue;
-            foreach (var c in source.Codepoints)
-            {
-                if (e.Def.Contains(c))
-                    drawn.Add(c);
-            }
+            ranges.AddRange(e.Def.Ranges.Intersect(source.CodepointRanges));
         }
 
-        return drawn.Count;
+        var count = 0;
+        foreach (var r in ranges.Coalesce())
+            count += r.Last.Value - r.First.Value + 1;
+        return count;
     }
 
     private LoadedFontElement? FindElement(ReadOnlySpan<Rune> grapheme, AtkFontManager.Font* game)
@@ -349,29 +318,21 @@ internal sealed unsafe class LoadedFont : IDisposable
         if (!this._fallbackElements.TryGetValue(key, out var element))
         {
             var primary = this._primary?.Def;
+            var size = (primary?.Size ?? this._referenceSize) * scale;
+            var dw = primary?.DirectWrite ?? DirectWriteParams.Default;
+
+            // Rendered as the fallback font's own bitmaps and gasp table want at its size, not as the primary element's.
+            if (this.TryOpenProbe(lookup, out var probe))
+                dw = dw with { RenderMode = FontsFromSystemFont.GetRenderMode(probe, size) };
             var def = new FontElement
             {
-                Size = (primary?.Size ?? this._referenceSize) * scale,
+                Size = size,
                 Source = ElementSource.DirectWrite,
                 Lookup = lookup,
                 Ranges = RuneRange.From(0, 0x10FFFF),
-                DirectWrite = primary?.DirectWrite ?? DirectWriteParams.Default,
+                DirectWrite = dw,
             };
-            var source = this.CreateSource(def);
-
-            // Rendered as the fallback font's own bitmaps and gasp table want at its size, not as the primary element's.
-            if (source is OutlineFaceSource outline)
-            {
-                using var probe = outline.CreateProbe();
-                var renderMode = FontsFromSystemFont.GetRenderMode(probe, def.Size);
-                if (renderMode != def.DirectWrite.RenderMode)
-                {
-                    def = def with { DirectWrite = def.DirectWrite with { RenderMode = renderMode } };
-                    source = this.CreateSource(def);
-                }
-            }
-
-            element = new(def, source, this._referenceSize);
+            element = new(def, this.CreateSource(def), this._referenceSize);
             this._fallbackElements.Add(key, element);
         }
 
@@ -392,7 +353,7 @@ internal sealed unsafe class LoadedFont : IDisposable
             if (size > 0)
             {
                 var drawnProbe = this.OpenFittingProbes();
-                fitted = FontsFromSystemFont.MakeFallbackElements(this._def, size, lookup, this.TryOpenProbe, drawnProbe, this._gameProbe.Probe)
+                fitted = FontsFromSystemFont.MakeFallbackElements(this._def, size, lookup, this.TryOpenProbe, drawnProbe, this._sources.GetGameProbe(this._def.Name))
                                             .Select(e => new LoadedFontElement(e, this.CreateSource(e), this._referenceSize))
                                             .ToArray();
             }
@@ -406,16 +367,6 @@ internal sealed unsafe class LoadedFont : IDisposable
         return fitted;
     }
 
-    private bool TryOpenProbe(LookupStruct lookup, [NotNullWhen(true)] out IFontProbe? probe)
-    {
-        var key = (lookup.FamilyName.ToLowerInvariant(), lookup.Weight, lookup.Stretch, lookup.Style);
-        if (!this._probes.TryGetValue(key, out var cached))
-        {
-            this._services.TryOpenProbe(lookup, out cached);
-            this._probes.Add(key, cached);
-        }
-
-        probe = cached;
-        return probe is not null;
-    }
+    private bool TryOpenProbe(LookupStruct lookup, [NotNullWhen(true)] out IFontProbe? probe) =>
+        this._sources.TryOpenProbe(this._services, lookup, out probe);
 }

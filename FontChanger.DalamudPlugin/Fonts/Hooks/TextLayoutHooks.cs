@@ -36,55 +36,44 @@ internal sealed unsafe class TextLayoutHooks : IDisposable
 
     public TextLayoutHooks(
         ReplacementFontTable copies,
-        SizedFontRegistry sized,
-        ShapedRunCache layout,
-        GlyphFactory factory,
-        GlyphAtlasPlacer placer,
+        ReplacementGlyphLookup lookup,
         GlyphStore store,
         FrameState state,
         LayoutContext context)
     {
         this._copies = copies;
+        this._lookup = lookup;
         this._store = store;
         this._state = state;
         this._context = context;
-        try
-        {
-            this._rendererVtbl = AtkFontAnalyzerRenderer.Addresses.StaticVirtualTable.Value;
-            this._renderCountVtbl = AtkFontAnalyzerRenderCount.Addresses.StaticVirtualTable.Value;
-            this._getGlyphHook = this.CreateHook<ReplacementGlyphLookup.GameGlyphDelegate>(AtkFontManager.FontSet.Addresses.GetGlyph.Value, this.GetGlyphDetour);
-            this._pickFontHook = this.CreateHook<PickFontDelegate>(AtkFontManager.FontSet.Addresses.PickFont.Value, this.PickFontDetour);
-            this._buildFontCacheHook = this.CreateHook<FontCacheDelegate>(AtkTextNode.Addresses.BuildFontCache.Value, this.BuildFontCacheDetour);
-            this._layOutCharacterHook = this.CreateHook<LayOutCharacterDelegate>(AtkFontAnalyzerBase.Addresses.LayOutCharacter.Value, this.LayOutCharacterDetour);
-            if (Plugin.SigScanner.TryScanText(AtkTextLayoutAdditions.PrepareMeasureSignature, out var prepareMeasure))
-                this._prepareMeasureHook = this.CreateHook<AtkTextLayoutAdditions.PrepareMeasureDelegate>(prepareMeasure, this.PrepareMeasureDetour);
-            else
-                Plugin.Log.Warning("Text measuring setup not found: faces and a node's bold are measured as the game's");
+        using var rollback = new DisposeSafety.ScopedFinalizer().With(this._finalizer);
+        this._rendererVtbl = AtkFontAnalyzerRenderer.Addresses.StaticVirtualTable.Value;
+        this._renderCountVtbl = AtkFontAnalyzerRenderCount.Addresses.StaticVirtualTable.Value;
+        this._getGlyphHook = this.CreateHook<ReplacementGlyphLookup.GameGlyphDelegate>(AtkFontManager.FontSet.Addresses.GetGlyph.Value, this.GetGlyphDetour);
+        this._pickFontHook = this.CreateHook<PickFontDelegate>(AtkFontManager.FontSet.Addresses.PickFont.Value, this.PickFontDetour);
+        this._buildFontCacheHook = this.CreateHook<FontCacheDelegate>(AtkTextNode.Addresses.BuildFontCache.Value, this.BuildFontCacheDetour);
+        this._layOutCharacterHook = this.CreateHook<LayOutCharacterDelegate>(AtkFontAnalyzerBase.Addresses.LayOutCharacter.Value, this.LayOutCharacterDetour);
+        this._prepareMeasureHook = this.TryCreateHook<AtkTextLayoutAdditions.PrepareMeasureDelegate>(
+            AtkTextLayoutAdditions.PrepareMeasureSignature,
+            this.PrepareMeasureDetour,
+            "Text measuring setup not found: faces and a node's bold are measured as the game's");
+        this._textWrapLayoutHook = this.TryCreateHook<AtkTextLayoutAdditions.TextWrapLayoutDelegate>(
+            AtkTextLayoutAdditions.TextWrapLayoutSignature,
+            this.TextWrapLayoutDetour,
+            "Text wrapper's layout not found: text is wrapped with the glyphs of its unscaled size");
+        this._prepareNodeHook = this.TryCreateHook<AtkTextLayoutAdditions.PrepareNodeDelegate>(
+            AtkTextLayoutAdditions.PrepareNodeSignature,
+            this.PrepareNodeDetour,
+            "Text drawing setup not found: chat tabs are drawn in their family's fonts");
 
-            if (Plugin.SigScanner.TryScanText(AtkTextLayoutAdditions.TextWrapLayoutSignature, out var textWrapLayout))
-                this._textWrapLayoutHook = this.CreateHook<AtkTextLayoutAdditions.TextWrapLayoutDelegate>(textWrapLayout, this.TextWrapLayoutDetour);
-            else
-                Plugin.Log.Warning("Text wrapper's layout not found: text is wrapped with the glyphs of its unscaled size");
-
-            if (Plugin.SigScanner.TryScanText(AtkTextLayoutAdditions.PrepareNodeSignature, out var prepareNode))
-                this._prepareNodeHook = this.CreateHook<AtkTextLayoutAdditions.PrepareNodeDelegate>(prepareNode, this.PrepareNodeDetour);
-            else
-                Plugin.Log.Warning("Text drawing setup not found: chat tabs are drawn in their family's fonts");
-
-            this._lookup = new(copies, sized, layout, factory, placer, store, state, context, this._getGlyphHook.Original);
-            this._getGlyphHook.Enable();
-            this._pickFontHook.Enable();
-            this._buildFontCacheHook.Enable();
-            this._layOutCharacterHook.Enable();
-            this._prepareMeasureHook?.Enable();
-            this._textWrapLayoutHook?.Enable();
-            this._prepareNodeHook?.Enable();
-        }
-        catch
-        {
-            this._finalizer.Dispose();
-            throw;
-        }
+        this._getGlyphHook.Enable();
+        this._pickFontHook.Enable();
+        this._buildFontCacheHook.Enable();
+        this._layOutCharacterHook.Enable();
+        this._prepareMeasureHook?.Enable();
+        this._textWrapLayoutHook?.Enable();
+        this._prepareNodeHook?.Enable();
+        rollback.Cancel();
     }
 
     private delegate AtkFontManager.Font* PickFontDelegate(AtkFontManager.FontSet* set, byte useCache);
@@ -117,6 +106,15 @@ internal sealed unsafe class TextLayoutHooks : IDisposable
     private Hook<T> CreateHook<T>(nint address, T detour)
         where T : Delegate =>
         this._finalizer.Add(Plugin.GameInterop.HookFromAddress(address, detour));
+
+    private Hook<T>? TryCreateHook<T>(string signature, T detour, string missingWarning)
+        where T : Delegate
+    {
+        if (Plugin.SigScanner.TryScanText(signature, out var address))
+            return this.CreateHook(address, detour);
+        Plugin.Log.Warning(missingWarning);
+        return null;
+    }
 
     private void UpdateFontCaches(AtkUldManager* uld, int depth)
     {
@@ -286,7 +284,7 @@ internal sealed unsafe class TextLayoutHooks : IDisposable
         if (!this._copies.TryGet(font, out var info))
             return this._getGlyphHook.Original(set, utf8Value, font);
 
-        var glyph = this._lookup.Get(set, utf8Value, info);
+        var glyph = this._lookup.Get(set, utf8Value, info, this._getGlyphHook.Original);
         this._store.Hand(glyph, this._state.Frame);
         return glyph;
     }

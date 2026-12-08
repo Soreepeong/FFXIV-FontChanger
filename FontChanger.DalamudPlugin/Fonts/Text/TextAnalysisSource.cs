@@ -11,41 +11,42 @@ namespace FontChanger.DalamudPlugin.Fonts.Text;
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct TextAnalysisSource
 {
-    private void* _vtable;
-    private delegate* unmanaged<void*, Guid*, void**, int> _queryInterface;
-    private delegate* unmanaged<void*, uint> _addRef;
-    private delegate* unmanaged<void*, uint> _release;
-    private delegate* unmanaged<void*, uint, char**, uint*, int> _getTextAtPosition;
-    private delegate* unmanaged<void*, uint, char**, uint*, int> _getTextBeforePosition;
-    private delegate* unmanaged<void*, DWRITE_READING_DIRECTION> _getParagraphReadingDirection;
-    private delegate* unmanaged<void*, uint, uint*, char**, int> _getLocaleName;
-    private delegate* unmanaged<void*, uint, uint*, IDWriteNumberSubstitution**, int> _getNumberSubstitution;
-    private char* _text;
-    private uint _length;
-    private fixed char _locale[6];
+    private static readonly void* Vtable = AllocateVtable();
+    private static readonly char* Locale = AllocateLocale();
+
+    private readonly void* _vtable;
+    private readonly char* _text;
+    private readonly uint _length;
 
     /// <summary><paramref name="text"/> must stay pinned while the source is used.</summary>
     public TextAnalysisSource(char* text, uint length)
     {
-        this._queryInterface = &QueryInterfaceImpl;
-        this._addRef = &AddRefImpl;
-        this._release = &ReleaseImpl;
-        this._getTextAtPosition = &GetTextAtPositionImpl;
-        this._getTextBeforePosition = &GetTextBeforePositionImpl;
-        this._getParagraphReadingDirection = &GetParagraphReadingDirectionImpl;
-        this._getLocaleName = &GetLocaleNameImpl;
-        this._getNumberSubstitution = &GetNumberSubstitutionImpl;
+        this._vtable = Vtable;
         this._text = text;
         this._length = length;
-        "en-us".CopyTo(MemoryMarshal.CreateSpan(ref this._locale[0], 5));
     }
 
-    public IDWriteTextAnalysisSource* Get()
+    public IDWriteTextAnalysisSource* Get() => (IDWriteTextAnalysisSource*)Unsafe.AsPointer(ref this);
+
+    private static void* AllocateVtable()
     {
-        // The vtable is the function pointers right after it.
-        var self = (void**)Unsafe.AsPointer(ref this);
-        *self = self + 1;
-        return (IDWriteTextAnalysisSource*)self;
+        var vtable = (void**)RuntimeHelpers.AllocateTypeAssociatedMemory(typeof(TextAnalysisSource), sizeof(nint) * 8);
+        vtable[0] = (delegate* unmanaged<void*, Guid*, void**, int>)&QueryInterfaceImpl;
+        vtable[1] = (delegate* unmanaged<void*, uint>)&AddRefImpl;
+        vtable[2] = (delegate* unmanaged<void*, uint>)&ReleaseImpl;
+        vtable[3] = (delegate* unmanaged<void*, uint, char**, uint*, int>)&GetTextAtPositionImpl;
+        vtable[4] = (delegate* unmanaged<void*, uint, char**, uint*, int>)&GetTextBeforePositionImpl;
+        vtable[5] = (delegate* unmanaged<void*, DWRITE_READING_DIRECTION>)&GetParagraphReadingDirectionImpl;
+        vtable[6] = (delegate* unmanaged<void*, uint, uint*, char**, int>)&GetLocaleNameImpl;
+        vtable[7] = (delegate* unmanaged<void*, uint, uint*, IDWriteNumberSubstitution**, int>)&GetNumberSubstitutionImpl;
+        return vtable;
+    }
+
+    private static char* AllocateLocale()
+    {
+        var locale = (char*)RuntimeHelpers.AllocateTypeAssociatedMemory(typeof(TextAnalysisSource), sizeof(char) * 6);
+        "en-us\0".CopyTo(new Span<char>(locale, 6));
+        return locale;
     }
 
     [UnmanagedCallersOnly]
@@ -97,7 +98,7 @@ internal unsafe struct TextAnalysisSource
     {
         var s = (TextAnalysisSource*)self;
         *length = position < s->_length ? s->_length - position : 0;
-        *locale = s->_locale;
+        *locale = Locale;
         return S.S_OK;
     }
 

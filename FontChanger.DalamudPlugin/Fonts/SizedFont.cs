@@ -14,23 +14,19 @@ namespace FontChanger.DalamudPlugin.Fonts;
 /// <summary>Shared by the copies of a family's fonts of one size, such as a font and its lobby version.</summary>
 /// <remarks>A bold one keeps the upright one's line metrics, so that lines partly in bold line up.</remarks>
 internal sealed unsafe class SizedFont(
-    LoadedFont font,
     float px,
     int ascent,
     int lineHeight,
-    Pointer<AtkFontManager.Font> gameFont,
     GlyphAtlas atlas,
     IReadOnlyList<(LoadedFont Font, Pointer<AtkFontManager.Font> Game)> fonts,
     bool bold,
     FrameState state)
 {
+    private readonly Dictionary<Rune, GlyphPick> _picks = [];
+
     public bool Bold { get; } = bold;
 
-    public LoadedFont Font { get; } = font;
-
     public GlyphAtlas Atlas { get; } = atlas;
-
-    public Pointer<AtkFontManager.Font> GameFont { get; } = gameFont;
 
     public float Px { get; } = px;
 
@@ -38,16 +34,12 @@ internal sealed unsafe class SizedFont(
 
     public int LineHeight { get; } = lineHeight;
 
-    /// <summary>Largest first; only <see cref="Font"/> at the size of one of the family's fonts.</summary>
+    /// <summary>Largest first; only the font itself at the size of one of the family's fonts.</summary>
     public IReadOnlyList<(LoadedFont Font, Pointer<AtkFontManager.Font> Game)> Fonts { get; } = fonts;
 
     /// <summary>A character's glyph, whatever made it, by packed UTF-8 value; 0 if none could be made.</summary>
     /// <remarks>Holds each glyph once. The registry sweeps it, against one capacity for every sized font.</remarks>
     public AgedMap<uint, Pointer<AtkFontManager.Glyph>> Glyphs { get; } = new(state, int.MaxValue);
-
-    public Dictionary<Rune, GlyphPick> Picks { get; } = [];
-
-    public int GlyphCount => this.Glyphs.Count;
 
     /// <summary>
     /// Of several fonts, the largest whose element other than the game's has the grapheme, else the game's, else one without
@@ -55,39 +47,28 @@ internal sealed unsafe class SizedFont(
     /// </summary>
     public GlyphPick Pick(ReadOnlySpan<Rune> grapheme)
     {
-        if (grapheme.Length == 1 && this.Picks.TryGetValue(grapheme[0], out var known))
+        if (grapheme.Length == 1 && this._picks.TryGetValue(grapheme[0], out var known))
             return known;
-        this.Font.TryGetElement(grapheme, this.GameFont, out var gameElement);
-        var pick = new GlyphPick(this.Font, this.GameFont, gameElement);
-        if (this.Fonts.Count > 1)
-        {
-            GlyphPick? none = null, game = null, own = null;
-            foreach (var (font, original) in this.Fonts)
-            {
-                font.TryGetElement(grapheme, original, out var element);
-                if (element is { DrawsGame: false })
-                {
-                    own = new(font, original, element);
-                    break;
-                }
 
-                if (element is null)
-                    none ??= new(font, original, null);
-                else
-                    game ??= new(font, original, element);
+        GlyphPick? none = null, game = null, own = null;
+        foreach (var (font, original) in this.Fonts)
+        {
+            font.TryGetElement(grapheme, original, out var element);
+            if (element is { DrawsGame: false })
+            {
+                own = new(font, original, element);
+                break;
             }
 
-            pick = own ?? game ?? none ?? pick;
+            if (element is null)
+                none ??= new(font, original, null);
+            else
+                game ??= new(font, original, element);
         }
 
+        var pick = own ?? game ?? none ?? new GlyphPick(this.Fonts[0].Font, this.Fonts[0].Game, null);
         if (grapheme.Length == 1)
-            this.Picks.Add(grapheme[0], pick);
+            this._picks.Add(grapheme[0], pick);
         return pick;
     }
-
-    public void CollectUsed(List<long> used) => this.Glyphs.CollectUsed(used);
-
-    public void ReleaseGlyphsUsedBefore(long frame, Action<Pointer<AtkFontManager.Glyph>> release) => this.Glyphs.DropUsedBefore(frame, null, release);
-
-    public void ReleaseGlyphs(Action<Pointer<AtkFontManager.Glyph>> release) => this.Glyphs.Clear(release);
 }

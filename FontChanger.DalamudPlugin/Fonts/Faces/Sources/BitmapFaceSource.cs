@@ -5,6 +5,7 @@ using System.Text;
 using FontChanger.DalamudPlugin.Fonts.Enums;
 using FontChanger.DalamudPlugin.Fonts.Records;
 using FontChanger.DalamudPlugin.Utilities;
+using FontChanger.Presets.Records;
 
 namespace FontChanger.DalamudPlugin.Fonts.Faces.Sources;
 
@@ -15,9 +16,7 @@ internal abstract class BitmapFaceSource : IFaceSource
     private readonly Dictionary<(float Px, uint Id), float> _advances = [];
     private readonly Dictionary<(float Px, uint Id), RasterGlyph?> _measured = [];
 
-    public abstract IEnumerable<Rune> Codepoints { get; }
-
-    public virtual bool DrawsBitmaps => false;
+    public abstract IReadOnlyList<RuneRange> CodepointRanges { get; }
 
     public abstract uint GetGlyphId(Rune rune);
 

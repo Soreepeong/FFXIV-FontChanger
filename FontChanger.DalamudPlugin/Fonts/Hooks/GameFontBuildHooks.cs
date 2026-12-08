@@ -23,7 +23,7 @@ namespace FontChanger.DalamudPlugin.Fonts.Hooks;
 /// </remarks>
 internal sealed unsafe class GameFontBuildHooks : IDisposable
 {
-    private readonly Action<ResetScope> _reset;
+    private readonly Action _reset;
     private readonly FrameState _state;
     private readonly DisposeSafety.ScopedFinalizer _finalizer = new();
     private readonly Hook<BuildFontDelegate> _buildFontHook;
@@ -31,24 +31,18 @@ internal sealed unsafe class GameFontBuildHooks : IDisposable
 
     /// <param name="reset">Makes what was made from the fonts again.</param>
     /// <param name="state">What the parts share.</param>
-    public GameFontBuildHooks(Action<ResetScope> reset, FrameState state)
+    public GameFontBuildHooks(Action reset, FrameState state)
     {
         this._reset = reset;
         this._state = state;
-        try
-        {
-            this._buildFontHook = this._finalizer.Add(
-                Plugin.GameInterop.HookFromAddress<BuildFontDelegate>(AtkFontManager.Addresses.BuildFont.Value, this.BuildFontDetour));
-            this._unloadFontsHook = this._finalizer.Add(
-                Plugin.GameInterop.HookFromAddress<UnloadFontsDelegate>(AtkFontManager.Addresses.UnloadFonts.Value, this.UnloadFontsDetour));
-            this._buildFontHook.Enable();
-            this._unloadFontsHook.Enable();
-        }
-        catch
-        {
-            this._finalizer.Dispose();
-            throw;
-        }
+        using var rollback = new DisposeSafety.ScopedFinalizer().With(this._finalizer);
+        this._buildFontHook = this._finalizer.Add(
+            Plugin.GameInterop.HookFromAddress<BuildFontDelegate>(AtkFontManager.Addresses.BuildFont.Value, this.BuildFontDetour));
+        this._unloadFontsHook = this._finalizer.Add(
+            Plugin.GameInterop.HookFromAddress<UnloadFontsDelegate>(AtkFontManager.Addresses.UnloadFonts.Value, this.UnloadFontsDetour));
+        this._buildFontHook.Enable();
+        this._unloadFontsHook.Enable();
+        rollback.Cancel();
     }
 
     private delegate int BuildFontDelegate(AtkFontManager* manager, ushort index);
@@ -76,7 +70,7 @@ internal sealed unsafe class GameFontBuildHooks : IDisposable
     {
         try
         {
-            this._reset(ResetScope.SizedFonts);
+            this._reset();
             this._state.GameFontChanged();
         }
         catch (Exception ex)

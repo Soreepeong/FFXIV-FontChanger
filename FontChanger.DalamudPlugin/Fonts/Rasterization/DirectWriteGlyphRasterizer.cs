@@ -17,8 +17,7 @@ namespace FontChanger.DalamudPlugin.Fonts.Rasterization;
 
 internal sealed unsafe class DirectWriteGlyphRasterizer(IDWriteFactory7* factory, FreeTypeGlyphRasterizer freeType)
 {
-    /// <summary>Set before glyphs are made again.</summary>
-    public SubpixelOrder SubpixelOrder { get; set => field = Misc.DebugAssertMainThread(value); }
+    public SubpixelOrder SubpixelOrder => freeType.SubpixelOrder;
 
     /// <summary>Set before glyphs are made again.</summary>
     /// <remarks>DirectWrite has no ClearType for vertical stripes, so without FreeType it draws them turned a quarter.</remarks>

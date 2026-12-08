@@ -18,7 +18,6 @@ internal sealed unsafe class ClusterGlyphCache(GlyphStore store, GlyphFactory fa
     private readonly AgedMap<(RasterKey Raster, SizedFont Sized, int Pad, int Advance), Pointer<AtkFontManager.Glyph>> _cells = new(state);
     private readonly AgedMap<(SizedFont Sized, int Advance), Pointer<AtkFontManager.Glyph>> _spacers = new(state);
 
-    // Of outline sources only, as bitmaps are only scaled.
     private readonly AgedMap<RasterKey, RasterGlyph> _rasters = new(state);
 
     public Pointer<AtkFontManager.Glyph> GetSpacer(SizedFont sized, int advance)
@@ -38,7 +37,7 @@ internal sealed unsafe class ClusterGlyphCache(GlyphStore store, GlyphFactory fa
     {
         if (c.Raster is not null)
             return false;
-        if (c.Source!.DrawsBitmaps || !this._rasters.TryGetValue(this.KeyOf(sized, c), out var raster))
+        if (!this._rasters.TryGetValue(this.KeyOf(sized, c), out var raster))
             return true;
         c.Raster = raster;
         return false;
@@ -49,7 +48,7 @@ internal sealed unsafe class ClusterGlyphCache(GlyphStore store, GlyphFactory fa
     {
         if (c.Raster is { } known)
             return known;
-        if (!c.Source!.DrawsBitmaps && this._rasters.TryGetValue(this.KeyOf(sized, c), out var raster))
+        if (this._rasters.TryGetValue(this.KeyOf(sized, c), out var raster))
             return (c.Raster = raster).Value;
         return this.AddRaster(sized, c, c.Rasterize());
     }
@@ -65,7 +64,7 @@ internal sealed unsafe class ClusterGlyphCache(GlyphStore store, GlyphFactory fa
         // The edge margin puts ink left of the pen, so the cell starts earlier (PlaceClusters), keeping the spacing.
         raster = factory.Finish(sized, raster);
         c.Raster = raster;
-        return c.Source!.DrawsBitmaps ? raster : this._rasters.Add(c.RasterKey!, raster);
+        return this._rasters.Add(c.RasterKey!, raster);
     }
 
     /// <summary>The cell's box starts <paramref name="pad"/> pixels left of the cluster's pen.</summary>

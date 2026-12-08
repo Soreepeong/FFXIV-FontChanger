@@ -26,24 +26,30 @@ internal sealed partial class ConfigWindow
 {
     private static readonly FontAttribute[] FontAttributes =
     [
-        new("Weight", f => f.Weight, LookupStruct.DescribeWeight, (f, v) => f with { Weight = v }),
-        new("Stretch", f => f.Stretch, LookupStruct.DescribeStretch, (f, v) => f with { Stretch = v }),
-        new("Style", f => f.Style, LookupStruct.DescribeStyle, (f, v) => f with { Style = v }),
+        new("Weight", f => f.Weight, DescribeWeight, (f, v) => f with { Weight = v }),
+        new("Stretch", f => f.Stretch, DescribeStretch, (f, v) => f with { Stretch = v }),
+        new("Style", f => f.Style, DescribeStyle, (f, v) => f with { Style = v }),
     ];
 
     private static void DrawFontTab(ConfigWindow t)
     {
-        var presets = t._plugin.Presets;
-        var systemFallback = presets.SystemFallback;
-        if (ImGui.Checkbox("Use System Fallback Fonts", ref systemFallback)) presets.SetSystemFallback(systemFallback);
+        var configuration = t._plugin.Configuration;
+        var systemFallback = configuration.SystemFallback;
+        if (ImGui.Checkbox("Use System Fallback Fonts", ref systemFallback))
+        {
+            configuration.SystemFallback = systemFallback;
+            t._plugin.SaveConfiguration();
+        }
 
         var families = GameFontTable.Families;
-        if (t._selectedFamily is null ||
-            !(families.Contains(t._selectedFamily) ||
-              (TextFaceNames.TryGetFace(t._selectedFamily, out var selectedFace) && !TextFaceNames.IsNamePlates(selectedFace) && !t._plugin.Coordinator.Failed(PluginFeature.ChatLog))))
-            t.SelectFamily(families.Count != 0 ? families[0] : null);
+        if (t._selectedFontTabFamily is null ||
+            !(families.Contains(t._selectedFontTabFamily) ||
+              (TextFaceNames.TryGetFace(t._selectedFontTabFamily, out var selectedFace) && !TextFaceNames.IsNamePlates(selectedFace) && !t._plugin.Coordinator.Failed(PluginFeature.ChatLog))))
+            t._selectedFontTabFamily = families.Count != 0 ? families[0] : null;
 
+        t._selectedFamily = t._selectedFontTabFamily;
         t.DrawFamiliesAndChain(static t => t.DrawFamilyList());
+        t._selectedFontTabFamily = t._selectedFamily;
     }
 
     private void DrawFamiliesAndChain(Action<ConfigWindow> drawList)
@@ -90,9 +96,9 @@ internal sealed partial class ConfigWindow
 
     private void DrawFamilyItem(string f, string label, float width = 0)
     {
-        var presets = this._plugin.Presets;
-        var sources = presets.GetSources(f);
-        var count = presets.IsFamilyEnabled(f) ? sources.Count(s => s.Enabled) : 0;
+        var configuration = this._plugin.Configuration;
+        var sources = configuration.GetSources(f);
+        var count = configuration.IsFamilyEnabled(f) ? sources.Count(s => s.Enabled) : 0;
         if (count != 0)
             label = $"{label}  ({count})";
         var shown = width > 0 ? Ellipsize(label, width - (ImGui.GetStyle().ItemSpacing.X / 2)) : label;
@@ -124,13 +130,13 @@ internal sealed partial class ConfigWindow
                            : configuration.FaceFontSizes.GetValueOrDefault(family);
             if (ImGui.SliderInt("Font size", ref size, ChatLogFonts.MinFontSize - 1, ChatLogFonts.MaxFontSize, size < ChatLogFonts.MinFontSize ? "Game's" : "%d px"))
                 this._pendingFontSize = (family, size < ChatLogFonts.MinFontSize ? 0 : size);
-            if (!ImGui.IsItemActive() && this._pendingFontSize is { } released && released.Family == family)
+            if (ImGui.IsItemDeactivatedAfterEdit() && this._pendingFontSize is { } released && released.Family == family)
             {
                 this._pendingFontSize = null;
                 configuration.FaceFontSizes = released.Size == 0
                                                   ? configuration.FaceFontSizes.Remove(family)
                                                   : configuration.FaceFontSizes.SetItem(family, released.Size);
-                this.SaveConfiguration();
+                this._plugin.SaveConfiguration();
             }
 
             if (ImGui.IsItemHovered())
@@ -149,23 +155,26 @@ internal sealed partial class ConfigWindow
 
     private void DrawChain()
     {
-        var presets = this._plugin.Presets;
+        var configuration = this._plugin.Configuration;
         if (this._selectedFamily is not { } family)
             return;
 
-        var sources = presets.GetSources(family);
+        var sources = configuration.GetSources(family);
         if (this._selectedFamilyElement >= sources.Count)
             this._selectedFamilyElement = sources.Count - 1;
 
-        var familyEnabled = presets.IsFamilyEnabled(family);
+        var familyEnabled = configuration.IsFamilyEnabled(family);
         if (ImGui.Checkbox("Enabled", ref familyEnabled))
-            presets.SetFamilyEnabled(family, familyEnabled);
+        {
+            configuration.SetFamilyEnabled(family, familyEnabled);
+            this._plugin.SaveConfiguration();
+        }
 
         ImGui.SameLine();
         if (ImGui.Button("Edit...###editSources")) ImGui.OpenPopup("##editSources");
         Ig.Popup("##editSources", (this, family, sources), static ctx => {
             var (t, family, sources) = ctx;
-            var presets = t._plugin.Presets;
+            var configuration = t._plugin.Configuration;
             var has = t._selectedFamilyElement >= 0 && t._selectedFamilyElement < sources.Count;
 
             if (ImGui.MenuItem("Add presets...", string.Empty))
@@ -173,8 +182,9 @@ internal sealed partial class ConfigWindow
                 t._fileDialog.OpenFileDialog($"Add presets for {family}", PresetFilter, (ok, paths) => {
                     if (ok && paths.Count != 0)
                     {
-                        presets.AddPresets(family, paths);
-                        t._selectedFamilyElement = presets.GetSources(family).Count - 1;
+                        configuration.AddPresets(family, paths);
+                        t._plugin.SaveConfiguration();
+                        t._selectedFamilyElement = configuration.GetSources(family).Count - 1;
                     }
                 }, 0);
             }
@@ -182,8 +192,9 @@ internal sealed partial class ConfigWindow
             if (ImGui.MenuItem("Add system font...", string.Empty))
             {
                 t.OpenFontChooser($"Add a system font for {family}", null, font => {
-                    presets.AddFont(family, font);
-                    t._selectedFamilyElement = presets.GetSources(family).Count - 1;
+                    configuration.AddFont(family, font);
+                    t._plugin.SaveConfiguration();
+                    t._selectedFamilyElement = configuration.GetSources(family).Count - 1;
                 });
             }
 
@@ -193,10 +204,22 @@ internal sealed partial class ConfigWindow
                 t.PickAnother(family, t._selectedFamilyElement, sources[t._selectedFamilyElement]);
 
             if (ImGui.MenuItem("Move up", string.Empty, false, has && t._selectedFamilyElement > 0))
-                t._selectedFamilyElement = presets.Move(family, t._selectedFamilyElement, -1);
+            {
+                t._selectedFamilyElement = configuration.MoveSource(family, t._selectedFamilyElement, -1);
+                t._plugin.SaveConfiguration();
+            }
+
             if (ImGui.MenuItem("Move down", string.Empty, false, has && t._selectedFamilyElement < sources.Count - 1))
-                t._selectedFamilyElement = presets.Move(family, t._selectedFamilyElement, 1);
-            if (ImGui.MenuItem("Remove", string.Empty, false, has)) presets.Remove(family, t._selectedFamilyElement);
+            {
+                t._selectedFamilyElement = configuration.MoveSource(family, t._selectedFamilyElement, 1);
+                t._plugin.SaveConfiguration();
+            }
+
+            if (ImGui.MenuItem("Remove", string.Empty, false, has))
+            {
+                configuration.RemoveSource(family, t._selectedFamilyElement);
+                t._plugin.SaveConfiguration();
+            }
 
             ImGui.Separator();
 
@@ -205,7 +228,8 @@ internal sealed partial class ConfigWindow
 
             if (ImGui.MenuItem("Remove all (use the game's fonts)", string.Empty, false, sources.Count != 0))
             {
-                presets.Clear(family);
+                configuration.ClearSources(family);
+                t._plugin.SaveConfiguration();
                 t._selectedFamilyElement = -1;
             }
         });
@@ -224,14 +248,14 @@ internal sealed partial class ConfigWindow
             ImGui.EndTable();
         }
 
-        sources = presets.GetSources(family);
+        sources = configuration.GetSources(family);
         var selected = this._selectedFamilyElement;
         this.DrawAdjustmentsPane(family, selected, selected >= 0 && selected < sources.Count ? sources[selected] : null, paneHeight);
     }
 
     private void DrawSourceRows(string family, IReadOnlyList<FontSource> sources)
     {
-        var presets = this._plugin.Presets;
+        var configuration = this._plugin.Configuration;
         ImGui.TableSetupScrollFreeze(0, 1);
         ImGui.TableSetupColumn("Enabled", ImGuiTableColumnFlags.WidthFixed);
         ImGui.TableSetupColumn("Type", ImGuiTableColumnFlags.WidthFixed);
@@ -248,7 +272,11 @@ internal sealed partial class ConfigWindow
 
             ImGui.TableNextColumn();
             var enabled = source.Enabled;
-            if (ImGui.Checkbox($"##enabled{i}", ref enabled)) presets.Replace(family, i, source with { Enabled = enabled });
+            if (ImGui.Checkbox($"##enabled{i}", ref enabled))
+            {
+                configuration.ReplaceSource(family, i, source with { Enabled = enabled });
+                this._plugin.SaveConfiguration();
+            }
 
             ImGui.TableNextColumn();
             if (ImGui.Selectable($"{(source.Type == FontSourceType.Preset ? "Preset" : "System font")}###source{i}", this._selectedFamilyElement == i,
@@ -273,14 +301,22 @@ internal sealed partial class ConfigWindow
             if (ImGui.BeginDragDropTarget())
             {
                 if (!ImGui.AcceptDragDropPayload("FontSource").IsNull && this._draggedFamilyElement is { } from && from != i)
-                    this._selectedFamilyElement = presets.Move(family, from, i - from);
+                {
+                    this._selectedFamilyElement = configuration.MoveSource(family, from, i - from);
+                    this._plugin.SaveConfiguration();
+                }
+
                 ImGui.EndDragDropTarget();
             }
 
             Ig.PopupContextItem($"##sourceMenu{i}", (this, i, family, source), static ctx => {
                 var (t, i, family, source) = ctx;
                 t._selectedFamilyElement = i;
-                if (ImGui.MenuItem("Remove", string.Empty)) t._plugin.Presets.Remove(family, i);
+                if (ImGui.MenuItem("Remove", string.Empty))
+                {
+                    t._plugin.Configuration.RemoveSource(family, i);
+                    t._plugin.SaveConfiguration();
+                }
 
                 // A system font's options are in the pane below the grid.
                 if (source.Type == FontSourceType.Preset)
@@ -337,20 +373,26 @@ internal sealed partial class ConfigWindow
         foreach (var value in values)
         {
             if (ImGui.MenuItem(Describe(value), string.Empty, value == current) && value != current)
-                this._plugin.Presets.Replace(family, index, source with { Font = attribute.Set(font, value) });
+            {
+                this._plugin.Configuration.ReplaceSource(family, index, source with { Font = attribute.Set(font, value) });
+                this._plugin.SaveConfiguration();
+            }
         }
 
         return;
 
-        string Describe(int value) => $"{value} {ToTitle(attribute.Describe(value))}";
+        string Describe(int value) => $"{value} {attribute.Describe(value)}";
     }
 
     private void PickAnother(string family, int index, FontSource source)
     {
-        var presets = this._plugin.Presets;
+        var configuration = this._plugin.Configuration;
         if (source.Type == FontSourceType.SystemFont)
         {
-            this.OpenFontChooser($"Change the system font for {family}", source.Font, font => presets.Replace(family, index, source with { Font = font }));
+            this.OpenFontChooser($"Change the system font for {family}", source.Font, font => {
+                configuration.ReplaceSource(family, index, source with { Font = font });
+                this._plugin.SaveConfiguration();
+            });
             return;
         }
 
@@ -359,7 +401,10 @@ internal sealed partial class ConfigWindow
             PresetFilter,
             (ok, paths) => {
                 if (ok && paths.Count != 0)
-                    presets.Replace(family, index, source with { Path = Path.GetFullPath(paths[0]) });
+                {
+                    configuration.ReplaceSource(family, index, source with { Path = Path.GetFullPath(paths[0]) });
+                    this._plugin.SaveConfiguration();
+                }
             },
             1);
     }
@@ -382,7 +427,11 @@ internal sealed partial class ConfigWindow
         if (ImGui.Button("Yes"))
         {
             if (this._copyFromFamily is { } from)
-                this._plugin.Presets.CopyToOthers(from);
+            {
+                this._plugin.Configuration.CopySourcesToOthers(from);
+                this._plugin.SaveConfiguration();
+            }
+
             this._copyFromFamily = null;
             ImGui.CloseCurrentPopup();
         }
@@ -449,8 +498,44 @@ internal sealed partial class ConfigWindow
     private static string GetSourceName(FontSource source) =>
         source.Type == FontSourceType.Preset ? source.Path : source.Font?.FamilyName ?? string.Empty;
 
-    private static string ToTitle(string name) =>
-        CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name.Replace('_', ' ').ToLowerInvariant());
+    private static string DescribeWeight(int weight) => weight switch
+    {
+        100 => "Thin",
+        200 => "Extra Light",
+        300 => "Light",
+        350 => "Semi Light",
+        400 => "Regular",
+        500 => "Medium",
+        600 => "Semi Bold",
+        700 => "Bold",
+        800 => "Extra Bold",
+        900 => "Black",
+        950 => "Extra Black",
+        _ => $"Unknown ({weight})",
+    };
+
+    private static string DescribeStretch(int stretch) => stretch switch
+    {
+        0 => "Undefined",
+        1 => "Ultra Condensed",
+        2 => "Extra Condensed",
+        3 => "Condensed",
+        4 => "Semi Condensed",
+        5 => "Normal",
+        6 => "Semi Expanded",
+        7 => "Expanded",
+        8 => "Extra Expanded",
+        9 => "Ultra Expanded",
+        _ => $"Unknown ({stretch})",
+    };
+
+    private static string DescribeStyle(int style) => style switch
+    {
+        0 => "Normal",
+        1 => "Oblique",
+        2 => "Italic",
+        _ => $"Unknown ({style})",
+    };
 
     private sealed record FontChooser(SingleFontChooserDialog Dialog, Action<FamilyFont> Apply);
 

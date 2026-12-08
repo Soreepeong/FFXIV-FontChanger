@@ -42,7 +42,7 @@ internal sealed unsafe class ResolvedSystemFont : IDisposable
     /// <summary>Takes a reference of its own to the font.</summary>
     private ResolvedSystemFont(IDWriteFont3* font, LookupStruct lookup, ElementSource source)
     {
-        this._font = new(font, true);
+        this._font = MyComPtr<IDWriteFont3>.FromBorrowed(font);
         try
         {
             fixed (IDWriteFontFace5** created = this._face)
@@ -196,7 +196,7 @@ internal sealed unsafe class ResolvedSystemFont : IDisposable
     public void Dispose()
     {
         foreach (var face in this._sizedFaces.Values)
-            face.Value->Release();
+            face.Dispose();
         this._sizedFaces.Clear();
         this._resource.Dispose();
         this._face.Dispose();

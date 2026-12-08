@@ -24,8 +24,6 @@ internal sealed unsafe class FontProbe : IFontProbe, IDisposable
         DWRITE_FONT_METRICS metrics;
         this._face.Value->GetMetrics(&metrics);
         this._unitsPerEm = metrics.designUnitsPerEm;
-        this.Ascent = (float)metrics.ascent / metrics.designUnitsPerEm;
-        this.LineHeight = (float)(metrics.ascent + metrics.descent + metrics.lineGap) / metrics.designUnitsPerEm;
 
         // Bitmap sizes are the ppemY of the 48-byte BitmapSize records after the EBLC or CBLC header.
         foreach (var tag in (ReadOnlySpan<uint>)[Preset.Tag("EBLC"u8), Preset.Tag("CBLC"u8)])
@@ -64,30 +62,6 @@ internal sealed unsafe class FontProbe : IFontProbe, IDisposable
         float em = this._unitsPerEm;
         box = new(gm.leftSideBearing / em, gm.rightSideBearing / em, gm.advanceWidth / em, top / em, bottom / em);
         return true;
-    }
-
-    public float Ascent { get; }
-
-    public float LineHeight { get; }
-
-    public IEnumerable<Rune> Codepoints
-    {
-        get
-        {
-            uint count;
-            this._face.Value->GetUnicodeRanges(0, null, &count);
-            var ranges = new DWRITE_UNICODE_RANGE[count];
-            fixed (DWRITE_UNICODE_RANGE* p = ranges)
-            {
-                if (count == 0 || this._face.Value->GetUnicodeRanges(count, p, &count).FAILED)
-                    return [];
-            }
-
-            return ranges.SelectMany(static r => Enumerable.Range((int)r.first, (int)(r.last - r.first + 1)))
-                         .Where(Rune.IsValid)
-                         .Select(static c => new Rune(c))
-                         .Where(r => this.TryGetGlyph(r, out _));
-        }
     }
 
     public bool HasBitmapOf(int ppem) => this._bitmapSizes.Contains(ppem);

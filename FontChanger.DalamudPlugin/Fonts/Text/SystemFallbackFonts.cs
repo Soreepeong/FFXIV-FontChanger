@@ -35,12 +35,12 @@ internal sealed unsafe class SystemFallbackFonts : IDisposable
         using var builder = default(MyComPtr<IDWriteFontFallbackBuilder>);
         services.Factory.CreateFontFallbackBuilder(builder.GetAddressOf()).ThrowOnError();
 
-        if (IsInstalled(IconFamily))
+        if (services.HasFamily(IconFamily))
             AddMapping(builder.Value, new() { first = 0xE000, last = 0xF8FF }, [IconFamily]);
         else
             Plugin.Log.Warning("{family} isn't installed; private-use characters are drawn with the system's fallback", IconFamily);
 
-        var installed = UiFamilies.Where(IsInstalled).ToArray();
+        var installed = UiFamilies.Where(services.HasFamily).ToArray();
         if (installed.Length != 0)
             AddMapping(builder.Value, new() { first = 0, last = 0x10FFFF }, installed);
 
@@ -50,14 +50,6 @@ internal sealed unsafe class SystemFallbackFonts : IDisposable
         using var created = default(MyComPtr<IDWriteFontFallback>);
         builder.Value->CreateFontFallback(created.GetAddressOf()).ThrowOnError();
         created.CopyTo(ref this._fallback).ThrowOnError();
-
-        bool IsInstalled(string family)
-        {
-            if (!services.TryFindFont(LookupStruct.Of(family), out var font))
-                return false;
-            font.Dispose();
-            return true;
-        }
     }
 
     /// <summary><paramref name="baseFamily"/> is the family the match is kept close to; null if no font has the text's start.</summary>
@@ -72,18 +64,21 @@ internal sealed unsafe class SystemFallbackFonts : IDisposable
         fixed (char* t = text)
         fixed (char* family = baseFamily)
         {
-            var source = new TextAnalysisSource(t, (uint)text.Length);
-            this._fallback.Value->MapCharacters(
-                source.Get(),
-                0,
-                (uint)text.Length,
-                (IDWriteFontCollection*)this._services.SystemCollection.Pointer,
-                family,
-                null,
-                0,
-                &mapped,
-                &scale,
-                face.GetAddressOf()).ThrowOnError();
+            fixed (IDWriteFontCollection3* collection = &this._services.SystemCollection)
+            {
+                var source = new TextAnalysisSource(t, (uint)text.Length);
+                this._fallback.Value->MapCharacters(
+                    source.Get(),
+                    0,
+                    (uint)text.Length,
+                    (IDWriteFontCollection*)collection,
+                    family,
+                    null,
+                    0,
+                    &mapped,
+                    &scale,
+                    face.GetAddressOf()).ThrowOnError();
+            }
         }
 
         if (face.Value == null || mapped == 0 || GetFamilyName(face.Value) is not { } name)

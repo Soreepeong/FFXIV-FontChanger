@@ -99,7 +99,7 @@ internal sealed unsafe class GlyphFactory(GlyphStore store, FrameState state)
         var scale = GetGameScale(sized, font);
         var top = game.Value->OffsetY - font.Value->Ascent;
         var (left, t, w, h) = RasterGlyph.ScaledBounds(0, top, game.Value->Width, game.Value->Height, scale, 0, 0);
-        var r = new RasterGlyph((int)Misc.StdRound((game.Value->Width + game.Value->OffsetX) * scale), left, t, w, h, new byte[w * h]);
+        var r = new RasterGlyph((int)Misc.StdRound((game.Value->Width + game.Value->OffsetX) * scale), left, t, w, h, []);
         var pixels = new GameTextureSource(texture, game.Value->X, game.Value->Y, game.Value->Width, game.Value->Height, game.Value->Channel, top, scale);
 
         // Its box starts at the pen, with room for the edge in its own empty columns. A margin left of it would move it right.

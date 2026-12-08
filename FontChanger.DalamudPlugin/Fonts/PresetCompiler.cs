@@ -6,6 +6,7 @@ using System.Linq;
 
 using FontChanger.DalamudPlugin.Configuration;
 using FontChanger.DalamudPlugin.Fonts.Enums;
+using FontChanger.DalamudPlugin.Fonts.Faces;
 using FontChanger.DalamudPlugin.Fonts.Records;
 using FontChanger.DalamudPlugin.Game;
 using FontChanger.DalamudPlugin.PluginInterface;
@@ -16,12 +17,17 @@ namespace FontChanger.DalamudPlugin.Fonts;
 /// <summary>Reads a request's presets and makes its system fonts' presets, on the loader's task.</summary>
 internal static class PresetCompiler
 {
-    /// <summary>Makes the settings of the fonts <paramref name="request"/> asks for.</summary>
+    /// <summary>Makes the presets <paramref name="request"/> asks for, sharing probe caches in <paramref name="sources"/>.</summary>
     /// <param name="services">Opens the system fonts.</param>
+    /// <param name="sources">Caches opened probes for this font set.</param>
     /// <param name="request">What the fonts are made from.</param>
     /// <param name="keepOnFailure">Whether a source that can't be loaded leaves the fonts loaded last in place.</param>
-    /// <returns>The fonts' settings, null if the fonts loaded last are kept, and what to show and watch.</returns>
-    public static (FontSettings? Settings, LoadReport Report) Compile(DirectWriteServices services, FontRequest request, bool keepOnFailure)
+    /// <returns>The presets by face (null if the fonts loaded last are kept), status text, and what to watch.</returns>
+    public static (Dictionary<TextFace, Preset>? Faces, string Status, WatchList? Watch) Compile(
+        DirectWriteServices services,
+        FaceSourceCache sources,
+        FontRequest request,
+        bool keepOnFailure)
     {
         var disabled = request.DisabledFamilies;
         var families = request.FamilySources
@@ -51,16 +57,16 @@ internal static class PresetCompiler
 
         var perFamily = new Dictionary<string, List<Preset>>(StringComparer.OrdinalIgnoreCase);
         var fontCount = 0;
-        foreach (var (family, sources) in families)
+        foreach (var (family, familySources) in families)
         {
             var chain = new List<Preset>();
             var above = new List<Preset>();
-            foreach (var source in sources)
+            foreach (var source in familySources)
             {
                 Preset? preset;
                 if (source is { Type: FontSourceType.SystemFont, Font: { } font })
                 {
-                    preset = MakeFonts(services, family, font, source.MonospacedDigits, source.Adjustments, above, failures);
+                    preset = MakeFonts(services, sources, family, font, source.MonospacedDigits, source.Adjustments, above, failures);
                     if (preset is not null)
                         fontCount++;
                 }
@@ -86,17 +92,19 @@ internal static class PresetCompiler
         }
 
         if (keepOnFailure && failures.Count != 0)
-            return (null, new($"Changes not applied ({string.Join("; ", failures)}); keeping the last loaded", null));
+            return (null, $"Changes not applied ({string.Join("; ", failures)}); keeping the last loaded", null);
 
         var faces = new Dictionary<TextFace, Preset>();
+        var overlaid = Preset.Combine(perFamily.Where(f => !IsFace(f.Key)).Select(f => Preset.Overlay(f.Value)));
+        var combined = overlaid.Fonts.Count == 0 ? null : overlaid;
+        if (combined is not null)
+            faces[TextFace.Default] = combined;
         foreach (var (family, chain) in perFamily)
         {
             if (TextFaceNames.TryGetFace(family, out var face) && Preset.Overlay(chain) is { Fonts.Count: > 0 } facePreset)
                 faces[face] = facePreset;
         }
 
-        var overlaid = Preset.Combine(perFamily.Where(f => !IsFace(f.Key)).Select(f => Preset.Overlay(f.Value)));
-        var combined = overlaid.Fonts.Count == 0 ? null : overlaid;
         var familyCount = combined?.Fonts.Keys.Select(Preset.FamilyOf).Distinct(StringComparer.OrdinalIgnoreCase).Count() ?? 0;
         var presetCount = loaded.Values.Count(p => p is not null);
         var status = combined is null
@@ -105,14 +113,18 @@ internal static class PresetCompiler
                            + (presetCount != 0 ? $" from {presetCount} presets" : string.Empty)
                            + (fontCount != 0 ? $"; system fonts for {fontCount}" : string.Empty);
         foreach (var (face, facePreset) in faces)
-            status += $"; {facePreset.Fonts.Count} for {TextFaceNames.NameOf(face).ToLowerInvariant()}";
+        {
+            if (face != TextFace.Default)
+                status += $"; {facePreset.Fonts.Count} for {TextFaceNames.NameOf(face).ToLowerInvariant()}";
+        }
+
         if (failures.Count != 0)
             status += $"; loading failed ({string.Join("; ", failures)})";
 
         var watch = WatchList.Of(
             families.SelectMany(f => f.Sources).Where(s => s.Type == FontSourceType.Preset && s.Path.Length != 0).Select(s => s.Path),
-            (combined?.GlyphImageFolders ?? []).Concat(faces.Values.SelectMany(p => p.GlyphImageFolders)).Distinct(StringComparer.OrdinalIgnoreCase));
-        return (new FontSettings(combined, request.SystemFallback, faces), new(status, watch));
+            faces.Values.SelectMany(p => p.GlyphImageFolders).Distinct(StringComparer.OrdinalIgnoreCase));
+        return (faces, status, watch);
     }
 
     private static bool IsFace(string family) => TextFaceNames.TryGetFace(family, out _);
@@ -124,6 +136,7 @@ internal static class PresetCompiler
     // The fonts are made to go under those of the sources above, which are listed top first.
     private static Preset? MakeFonts(
         DirectWriteServices services,
+        FaceSourceCache sources,
         string family,
         FamilyFont font,
         bool monospacedDigits,
@@ -131,20 +144,8 @@ internal static class PresetCompiler
         IReadOnlyList<Preset> above,
         List<string> failures)
     {
-        var opened = new Dictionary<(string, int, int, int), FontProbe?>();
-
-        bool TryOpen(LookupStruct l, [NotNullWhen(true)] out IFontProbe? probe)
-        {
-            var key = (l.FamilyName, l.Weight, l.Stretch, l.Style);
-            if (!opened.TryGetValue(key, out var cached))
-            {
-                services.TryOpenProbe(l, out cached);
-                opened[key] = cached;
-            }
-
-            probe = cached;
-            return probe is not null;
-        }
+        bool TryOpen(LookupStruct l, [NotNullWhen(true)] out IFontProbe? probe) =>
+            sources.TryOpenProbe(services, l, out probe);
 
         try
         {
@@ -156,20 +157,20 @@ internal static class PresetCompiler
             }
 
             var fonts = FontNamesOf(family)
-                                 .Select(
-                                     f => FontsFromSystemFont.MakeFont(
-                                         f.Name,
-                                         f.Size,
-                                         lookup,
-                                         TryOpen,
-                                         monospacedDigits,
-                                         GameFontProbe.Open(f.Name),
-                                         above.Select(p => p.Fonts.TryGetValue(f.Name, out var drawn) ? FontsFromSystemFont.ProbeFont(drawn, TryOpen) : null)
-                                              .OfType<IFontProbe>()
-                                              .ToList(),
-                                         adjustments))
-                                 .OfType<Font>()
-                                 .ToList();
+                        .Select(
+                            f => FontsFromSystemFont.MakeFont(
+                                f.Name,
+                                f.Size,
+                                lookup,
+                                TryOpen,
+                                monospacedDigits,
+                                sources.GetGameProbe(f.Name),
+                                above.Select(p => p.Fonts.TryGetValue(f.Name, out var drawn) ? FontsFromSystemFont.ProbeFont(drawn, TryOpen) : null)
+                                     .OfType<IFontProbe>()
+                                     .ToList(),
+                                adjustments))
+                        .OfType<Font>()
+                        .ToList();
             return fonts.Count == 0 ? null : Preset.FromFonts(fonts);
         }
         catch (Exception ex)
@@ -177,11 +178,6 @@ internal static class PresetCompiler
             Plugin.Log.Error(ex, "Making the fonts of {family} with {font} failed", family, font.FamilyName);
             failures.Add($"{family}: {ex.Message}");
             return null;
-        }
-        finally
-        {
-            foreach (var probe in opened.Values)
-                probe?.Dispose();
         }
     }
 }

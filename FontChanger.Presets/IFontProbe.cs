@@ -8,13 +8,13 @@ namespace FontChanger.Presets;
 /// <summary>Metrics of a font in ems.</summary>
 public interface IFontProbe
 {
-    IEnumerable<Rune> Codepoints { get; }
+    IEnumerable<Rune> Codepoints => [];
 
     /// <summary>0 if unknown.</summary>
-    float Ascent { get; }
+    float Ascent => 0;
 
     /// <summary>0 if unknown.</summary>
-    float LineHeight { get; }
+    float LineHeight => 0;
 
     bool TryGetGlyph(Rune rune, out GlyphBox box);
 

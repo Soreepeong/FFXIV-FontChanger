@@ -35,6 +35,20 @@ internal static unsafe class GameFontTable
         .Where(f => f.Item2 > 0)
         .ToList();
 
+    public static bool TryGetSize(string fontName, out float size)
+    {
+        if (_gameNames is not null
+            && Array.Exists(_gameNames, n => string.Equals(n, fontName, StringComparison.OrdinalIgnoreCase))
+            && SizeFromFdtFileName(fontName) is > 0 and var found)
+        {
+            size = found;
+            return true;
+        }
+
+        size = 0;
+        return false;
+    }
+
     public static bool TryGetFontName(AtkFontManager.Font* font, [NotNullWhen(true)] out string? fontName)
     {
         fontName = null;
@@ -68,9 +82,16 @@ internal static unsafe class GameFontTable
 
     private static bool TryGetManager(out AtkFontManager* manager, out int count)
     {
-        manager = AtkStage.Instance()->AtkFontManager;
+        var stage = AtkStage.Instance();
+        manager = stage is not null ? stage->AtkFontManager : null;
+        if (_gameNames is null || manager is null || manager->Fonts is null)
+        {
+            count = 0;
+            return false;
+        }
+
         count = Math.Min((int)manager->FontCount, AtkFontManager.FontTableEntry.Count);
-        return _gameNames is not null && manager->Fonts is not null;
+        return true;
     }
 
     private static string NameAt(AtkFontManager* manager, int index, int count, ref string[]? lobbyNames) =>

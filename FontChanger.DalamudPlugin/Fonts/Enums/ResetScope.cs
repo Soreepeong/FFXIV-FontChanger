@@ -1,9 +1,6 @@
-using System;
-
 namespace FontChanger.DalamudPlugin.Fonts.Enums;
 
-/// <summary>How much is made again. Each includes what it is made from, but a font swap keeps the atlases and new atlases keep the fonts.</summary>
-[Flags]
+/// <summary>How much is made again, ordered from narrowest to broadest.</summary>
 internal enum ResetScope
 {
     None = 0,
@@ -11,12 +8,15 @@ internal enum ResetScope
     /// <summary>Only what keeps text laid out (nameplates, the chat log) lays it out again.</summary>
     Text = 1,
 
-    Glyphs = Text | 2,
+    Glyphs = 2,
 
     /// <summary>Also everything made from the game's fonts.</summary>
-    SizedFonts = Glyphs | 4,
+    SizedFonts = 3,
 
-    Atlases = SizedFonts | 8,
+    Atlases = 4,
+}
 
-    Fonts = SizedFonts | 16,
+internal static class ResetScopeExtensions
+{
+    public static ResetScope Combine(this ResetScope a, ResetScope b) => a >= b ? a : b;
 }

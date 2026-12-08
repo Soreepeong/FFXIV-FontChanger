@@ -25,9 +25,6 @@ public readonly ref struct UnicodePropertyTable<T> where T : unmanaged, Enum
         this.values = values;
     }
 
-    /// <summary>Gets the number of code points, all of them.</summary>
-    public int Length => this.blocks.Length << BlockBits;
-
     /// <summary>Gets the value of a code point.</summary>
     /// <param name="codepoint">The code point, from 0 to 0x10FFFF.</param>
     /// <exception cref="IndexOutOfRangeException">The code point is out of range.</exception>

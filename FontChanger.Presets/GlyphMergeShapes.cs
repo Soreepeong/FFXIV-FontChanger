@@ -36,9 +36,22 @@ public static class GlyphMergeShapes
 
     public static string NameOf(GlyphMergeShape shape) => Names.First(n => n.Shape == shape).Name;
 
-    public static bool IsKnown(string name) => Array.Exists(Names, n => n.Name == name);
+    public static bool TryGetShape(string name, out GlyphMergeShape shape)
+    {
+        foreach (var entry in Names)
+        {
+            if (entry.Name == name)
+            {
+                shape = entry.Shape;
+                return true;
+            }
+        }
 
-    public static GlyphMergeShape ShapeOf(string name) => Array.Find(Names, n => n.Name == name) is { Name: not null } n ? n.Shape : GlyphMergeShape.Box;
+        shape = GlyphMergeShape.Box;
+        return false;
+    }
+
+    public static GlyphMergeShape ShapeOf(string name) => TryGetShape(name, out var shape) ? shape : GlyphMergeShape.Box;
 
     private static JsonElement Load()
     {

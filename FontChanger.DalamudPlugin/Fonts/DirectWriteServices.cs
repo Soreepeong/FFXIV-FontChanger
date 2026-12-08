@@ -65,12 +65,16 @@ internal sealed unsafe class DirectWriteServices : IDisposable
 
     public SubpixelOrder SubpixelOrder
     {
-        get => this.DirectWrite.SubpixelOrder;
-        set
-        {
-            this.DirectWrite.SubpixelOrder = value;
-            this.FreeType.SubpixelOrder = value;
-        }
+        get => this.FreeType.SubpixelOrder;
+        set => this.FreeType.SubpixelOrder = value;
+    }
+
+    public bool HasFamily(string familyName)
+    {
+        uint index;
+        BOOL exists;
+        fixed (char* name = familyName)
+            return this._systemFonts.Value->FindFamilyName(name, &index, &exists).SUCCEEDED && exists;
     }
 
     /// <summary>The closest match, simulated if the family lacks it.</summary>
@@ -89,7 +93,8 @@ internal sealed unsafe class DirectWriteServices : IDisposable
         if (this._systemFonts.Value->GetFontFamily(index, fontFamily.GetAddressOf()).FAILED)
             return false;
         var font = default(MyComPtr<IDWriteFont3>);
-        if (fontFamily.Value->GetFirstMatchingFont(
+        if (GetFirstMatchingFont(
+                fontFamily.Value,
                 (DWRITE_FONT_WEIGHT)lookup.Weight,
                 (DWRITE_FONT_STRETCH)lookup.Stretch,
                 (DWRITE_FONT_STYLE)lookup.Style,
@@ -120,13 +125,25 @@ internal sealed unsafe class DirectWriteServices : IDisposable
 
     public void Dispose()
     {
-        ForceNullableDispose(this.Images);
-        ForceNullableDispose(this.FreeType);
+        ((IDisposable?)this.Images)?.Dispose();
+        ((IDisposable?)this.FreeType)?.Dispose();
         this._analyzer.Dispose();
         this._systemFonts.Dispose();
         this._factory.Dispose();
-        return;
+    }
 
-        static void ForceNullableDispose(IDisposable? d) => d?.Dispose();
+    private static HRESULT GetFirstMatchingFont(
+        IDWriteFontFamily2* family,
+        DWRITE_FONT_WEIGHT weight,
+        DWRITE_FONT_STRETCH stretch,
+        DWRITE_FONT_STYLE style,
+        IDWriteFont3** matchingFont)
+    {
+        using var font = default(MyComPtr<IDWriteFont>);
+        var hr = family->GetFirstMatchingFont(weight, stretch, style, font.GetAddressOf());
+        if (hr.FAILED)
+            return hr;
+        var iid = IID.IID_IDWriteFont3;
+        return font.Value->QueryInterface(&iid, (void**)matchingFont);
     }
 }

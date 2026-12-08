@@ -20,8 +20,7 @@ namespace FontChanger.UnicodeDataGenerator;
 [Generator]
 public sealed class UnicodeDataGenerator : IIncrementalGenerator
 {
-    private const string AttributeName = "GeneratedUnicodeDataAttribute";
-    private const string AttributeShortName = "GeneratedUnicodeData";
+    private const string AttributeMetadataName = "FontChanger.DalamudPlugin.Utilities.Unicode.UnicodeData+GeneratedUnicodeDataAttribute";
     private const string NewLine = "\r\n";
     private const int CodePointCount = 0x110000;
 
@@ -47,12 +46,10 @@ public sealed class UnicodeDataGenerator : IIncrementalGenerator
         var properties =
             context
                 .SyntaxProvider
-                .CreateSyntaxProvider(
-                    static (node, _) => node is PropertyDeclarationSyntax p
-                                        && p.AttributeLists
-                                            .SelectMany(l => l.Attributes)
-                                            .Any(a => GetSimpleName(a.Name) is AttributeName or AttributeShortName),
-                    static (ctx, ct) => ReadProperty(ctx, ct))
+                .ForAttributeWithMetadataName(
+                    AttributeMetadataName,
+                    static (node, _) => node is PropertyDeclarationSyntax,
+                    static (ctx, _) => ReadProperty(ctx))
                 .Where(static p => p is not null)
                 .Select(static (p, _) => p!)
                 .Collect();
@@ -99,25 +96,11 @@ public sealed class UnicodeDataGenerator : IIncrementalGenerator
             spc.AddSource(table.HintName, SourceText.From(table.Source, Encoding.UTF8));
     }
 
-    private static string GetSimpleName(NameSyntax name) => name switch
+    private static Property? ReadProperty(GeneratorAttributeSyntaxContext ctx)
     {
-        QualifiedNameSyntax q => q.Right.Identifier.ValueText,
-        AliasQualifiedNameSyntax a => a.Name.Identifier.ValueText,
-        SimpleNameSyntax s => s.Identifier.ValueText,
-        _ => string.Empty,
-    };
-
-    /// <summary>
-    /// Reads what the generated code needs of a marked property; with <see cref="Property.Error"/> if it can't have it,
-    /// or null if it isn't marked (an attribute of another name ending alike).
-    /// </summary>
-    private static Property? ReadProperty(GeneratorSyntaxContext ctx, CancellationToken ct)
-    {
-        if (ctx.SemanticModel.GetDeclaredSymbol(ctx.Node, ct) is not IPropertySymbol symbol)
+        if (ctx.TargetSymbol is not IPropertySymbol symbol || ctx.TargetNode is not PropertyDeclarationSyntax syntax)
             return null;
-        var attribute = symbol.GetAttributes().FirstOrDefault(a => a.AttributeClass?.Name == AttributeName);
-        if (attribute is null)
-            return null;
+        var attribute = ctx.Attributes[0];
         var displayName = symbol.ToDisplayString();
         var fileName = attribute.ConstructorArguments.Length > 0
                            ? attribute.ConstructorArguments[0].Value as string ?? string.Empty
@@ -131,7 +114,10 @@ public sealed class UnicodeDataGenerator : IIncrementalGenerator
                            : null;
         var blockBits = table?.OriginalDefinition.GetMembers("BlockBits").OfType<IFieldSymbol>().FirstOrDefault()
                              ?.ConstantValue as int?;
-        if (!symbol.IsStatic || !symbol.IsPartialDefinition())
+        var isPartialDefinition = syntax.Modifiers.Any(m => m.ValueText == "partial")
+                                  && syntax.ExpressionBody is null
+                                  && syntax.AccessorList?.Accessors.All(a => a.Body is null && a.ExpressionBody is null) == true;
+        if (!symbol.IsStatic || !isPartialDefinition)
             error = "the property must be a static partial property without a body";
         else if (table?.Name != "UnicodePropertyTable" || blockBits is null)
             error = "the property must be of a UnicodePropertyTable<T> that has a const int BlockBits";

@@ -147,7 +147,7 @@ public static unsafe class GameUtf8
     public static ReadOnlySpan<byte> TrimItalicMacros(byte* text, int length)
     {
         var start = 0;
-        while (start < length && text[start] == ReadOnlySeString.Stx && (MacroCode)text[start + 1] == MacroCode.Italic
+        while (start + 1 < length && text[start] == ReadOnlySeString.Stx && (MacroCode)text[start + 1] == MacroCode.Italic
                && MacroLength(text + start) is var lead and > 0 && start + lead <= length)
             start += lead;
 

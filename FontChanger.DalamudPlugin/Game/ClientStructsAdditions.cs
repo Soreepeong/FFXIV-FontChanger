@@ -44,7 +44,7 @@ internal static unsafe class AtkFontManagerAdditions
     /// <summary>The size of the line buffer.</summary>
     public const int LineBufferSize = 0x2000;
 
-    private static readonly nint ModuleFontManagerOffset = typeof(AtkModule).FieldOffsetOf(nameof(AtkModule.AtkFontManager));
+    private static readonly nint ModuleFontManagerOffset = System.Runtime.InteropServices.Marshal.OffsetOf<AtkModule>(nameof(AtkModule.AtkFontManager));
 
     extension(ref AtkFontManager manager)
     {

@@ -14,11 +14,16 @@ public unsafe struct MyComPtr<T> : IDisposable where T : unmanaged, IUnknown.Int
 {
     private T* _ptr;
 
-    public MyComPtr(T* other, bool addRef)
+    public static MyComPtr<T> FromBorrowed(T* other)
     {
-        this._ptr = other;
-        if (addRef && other != null)
+        var ptr = default(MyComPtr<T>);
+        if (other != null)
+        {
             _ = other->AddRef();
+            ptr._ptr = other;
+        }
+
+        return ptr;
     }
 
     public readonly T* Value
@@ -53,7 +58,7 @@ public unsafe struct MyComPtr<T> : IDisposable where T : unmanaged, IUnknown.Int
 
     public readonly HRESULT CopyTo<TOther>(ref MyComPtr<TOther> other) where TOther : unmanaged, IUnknown.Interface
     {
-        TOther* ptr;
+        TOther* ptr = null;
         var result = this._ptr->QueryInterface(__uuidof<TOther>(), (void**)&ptr);
         other.Attach(ptr);
         return result;

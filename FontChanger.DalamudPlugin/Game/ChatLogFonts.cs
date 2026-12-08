@@ -43,43 +43,30 @@ internal sealed unsafe class ChatLogFonts : IDisposable
     public ChatLogFonts(FontReplacer replacer)
     {
         this._replacer = replacer;
-        try
-        {
-            this._finalizer.Add(this.ForgetPanels);
-            this._refreshValue = (AtkValue*)NativeMemory.AllocZeroed((nuint)sizeof(AtkValue));
-            this._finalizer.Add(() => NativeMemory.Free(this._refreshValue));
-            Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreRefresh, PanelNames, this.OnPreRefresh);
-            this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreRefresh, PanelNames, this.OnPreRefresh));
-            Plugin.AddonLifecycle.RegisterListener(AddonEvent.PostSetup, PanelNames, this.OnPostSetup);
-            this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, PanelNames, this.OnPostSetup));
-            Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, PanelNames, this.OnPreFinalize);
-            this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreFinalize, PanelNames, this.OnPreFinalize));
+        using var rollback = new DisposeSafety.ScopedFinalizer().With(this._finalizer);
+        this._finalizer.Add(this.ForgetPanels);
+        this._refreshValue = (AtkValue*)NativeMemory.AllocZeroed((nuint)sizeof(AtkValue));
+        this._finalizer.Add(() => NativeMemory.Free(this._refreshValue));
+        Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreRefresh, PanelNames, this.OnPreRefresh);
+        this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreRefresh, PanelNames, this.OnPreRefresh));
+        Plugin.AddonLifecycle.RegisterListener(AddonEvent.PostSetup, PanelNames, this.OnPostSetup);
+        this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PostSetup, PanelNames, this.OnPostSetup));
+        Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, PanelNames, this.OnPreFinalize);
+        this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreFinalize, PanelNames, this.OnPreFinalize));
 
-            // First when undone, so that the refreshes giving the game's sizes back still go through the listener.
-            this._finalizer.Add(() => {
-                for (var tab = 0; tab < this._fontSizes.Length; tab++)
-                    this.SetFontSize(tab, 0);
-            });
-            for (var tab = 0; tab < PanelNames.Length; tab++)
-            {
-                var panel = Plugin.GameGui.GetAddonByName<AddonChatLogPanel>(PanelNames[tab]);
-                if (panel is not null)
-                    this.SetPanelText(tab, (nint)panel->ChatText);
-            }
-        }
-        catch
+        // First when undone, so that the refreshes giving the game's sizes back still go through the listener.
+        this._finalizer.Add(() => {
+            for (var tab = 0; tab < this._fontSizes.Length; tab++)
+                this.SetFontSize(tab, 0);
+        });
+        for (var tab = 0; tab < PanelNames.Length; tab++)
         {
-            try
-            {
-                this._finalizer.Dispose();
-            }
-            catch (Exception ex)
-            {
-                Plugin.Log.Error(ex, "Undoing a failed chat log text setup failed");
-            }
-
-            throw;
+            var panel = Plugin.GameGui.GetAddonByName<AddonChatLogPanel>(PanelNames[tab]);
+            if (panel is not null)
+                this.SetPanelText(tab, (nint)panel->ChatText);
         }
+
+        rollback.Cancel();
     }
 
     public void Dispose()

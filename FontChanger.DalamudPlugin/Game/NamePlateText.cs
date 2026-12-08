@@ -56,86 +56,67 @@ internal sealed unsafe class NamePlateText : IDisposable
     // Keyed by the object's BakeData, which is its first member.
     private readonly Dictionary<Pointer<BakeData>, float> _bakeScales = [];
 
-    // By object index, the name text nodes given faces, as measuring isn't told whose text it measures.
-    private readonly nint[] _nameTexts = new nint[NumNamePlateObjects];
-
-    // By object index, as of the game's last update. The character's name's line isn't the title's.
-    private readonly NodeFaces[] _faces = new NodeFaces[NumNamePlateObjects];
-
-    // By object index, what the faces were chosen for, so that they are chosen again only when it changes.
-    private readonly PlateCharacter[] _characters = new PlateCharacter[NumNamePlateObjects];
+    // By object index, the name text node, its faces, and what those faces were chosen for.
+    private readonly PlateSlot[] _slots = new PlateSlot[NumNamePlateObjects];
 
     private NamePlateMode _mode = NamePlateMode.BakedAtFullSize;
 
     public NamePlateText(FontReplacer replacer)
     {
         this._replacer = replacer;
-        try
-        {
-            var allocateBake = BakePlateRenderer.Addresses.AllocateBake.Value;
-            var drawBaked = BakePlateRenderer.Addresses.DrawBaked.Value;
+        using var rollback = new DisposeSafety.ScopedFinalizer().With(this._finalizer);
+        var allocateBake = BakePlateRenderer.Addresses.AllocateBake.Value;
+        var drawBaked = BakePlateRenderer.Addresses.DrawBaked.Value;
 
-            // Draw and PrepareNode are virtual, so the hooks go where the renderer's table points.
-            var vtable = BakePlateRenderer.StaticVirtualTablePointer;
-            if (vtable is null)
-                throw new InvalidOperationException("The nameplate renderer's table isn't in this version of the game.");
-            var prepare = (nint)vtable->PrepareNode;
-            var bakePlateDraw = (nint)vtable->Draw;
+        // Draw and PrepareNode are virtual, so the hooks go where the renderer's table points.
+        var vtable = BakePlateRenderer.StaticVirtualTablePointer;
+        if (vtable is null)
+            throw new InvalidOperationException("The nameplate renderer's table isn't in this version of the game.");
+        var prepare = (nint)vtable->PrepareNode;
+        var bakePlateDraw = (nint)vtable->Draw;
 
-            // Undone in reverse, so plates are marked for rebaking (and drawn live until then) before the hooks that know their bake scale go.
-            this._drawBakedHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<DrawBakedDelegate>(drawBaked, this.DrawBakedDetour));
-            this._prepareHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<PrepareDelegate>(prepare, this.PrepareDetour));
-            this._finalizer.Add(() => {
-                try
-                {
-                    this.Rebake();
-                }
-                catch (Exception ex)
-                {
-                    Plugin.Log.Error(ex, "Marking nameplates for baking failed");
-                }
-            });
-            this._allocateBakeHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<AllocateBakeDelegate>(allocateBake, this.AllocateBakeDetour));
-            this._bakePlateDrawHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<BakePlateDrawDelegate>(bakePlateDraw, this.BakePlateDrawDetour));
-            this._allocateBakeHook.Enable();
-            this._prepareHook.Enable();
-            this._drawBakedHook.Enable();
-            this._bakePlateDrawHook.Enable();
-            Array.Fill(this._faces, new(TextFace.NamePlate, TextFace.NamePlateTitle));
-            this._finalizer.Add(this.ForgetNameTexts);
-            this._replacer.Context.RefreshNodeFaces = this.RefreshNodeFaces;
-            this._finalizer.Add(() => this._replacer.Context.RefreshNodeFaces = null);
-            Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreRequestedUpdate, AddonName, this.OnPreRequestedUpdate);
-            this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreRequestedUpdate, AddonName, this.OnPreRequestedUpdate));
-            Plugin.AddonLifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, AddonName, this.OnPostRequestedUpdate);
-            this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PostRequestedUpdate, AddonName, this.OnPostRequestedUpdate));
-            Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, AddonName, this.OnPreFinalize);
-            this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreFinalize, AddonName, this.OnPreFinalize));
-
-            // An addon already loaded may draw its plates before its next update.
-            var addon = FindAddon();
-            if (addon is not null)
-            {
-                this.ReadNameTexts(addon);
-                this.ReadCharacters(addon);
-                this.UpdateTitleLines(addon);
-            }
-
-            this.Rebake();
-        }
-        catch
-        {
+        // Undone in reverse, so plates are marked for rebaking (and drawn live until then) before the hooks that know their bake scale go.
+        this._drawBakedHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<DrawBakedDelegate>(drawBaked, this.DrawBakedDetour));
+        this._prepareHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<PrepareDelegate>(prepare, this.PrepareDetour));
+        this._finalizer.Add(() => {
             try
             {
-                this._finalizer.Dispose();
+                this.Rebake();
             }
             catch (Exception ex)
             {
-                Plugin.Log.Error(ex, "Undoing a failed nameplate text setup failed");
+                Plugin.Log.Error(ex, "Marking nameplates for baking failed");
             }
+        });
+        this._allocateBakeHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<AllocateBakeDelegate>(allocateBake, this.AllocateBakeDetour));
+        this._bakePlateDrawHook = this._finalizer.Add(Plugin.GameInterop.HookFromAddress<BakePlateDrawDelegate>(bakePlateDraw, this.BakePlateDrawDetour));
+        this._allocateBakeHook.Enable();
+        this._prepareHook.Enable();
+        this._drawBakedHook.Enable();
+        this._bakePlateDrawHook.Enable();
+        for (var i = 0; i < this._slots.Length; i++)
+            this._slots[i].Faces = new(TextFace.NamePlate, TextFace.NamePlateTitle);
+        this._finalizer.Add(this.ForgetNameTexts);
+        this._replacer.Context.RefreshNodeFaces = this.RefreshNodeFaces;
+        this._finalizer.Add(() => this._replacer.Context.RefreshNodeFaces = null);
+        Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreRequestedUpdate, AddonName, this.OnPreRequestedUpdate);
+        this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreRequestedUpdate, AddonName, this.OnPreRequestedUpdate));
+        Plugin.AddonLifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, AddonName, this.OnPostRequestedUpdate);
+        this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PostRequestedUpdate, AddonName, this.OnPostRequestedUpdate));
+        Plugin.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, AddonName, this.OnPreFinalize);
+        this._finalizer.Add(() => Plugin.AddonLifecycle.UnregisterListener(AddonEvent.PreFinalize, AddonName, this.OnPreFinalize));
 
-            throw;
+        // An addon already loaded may draw its plates before its next update.
+        var addon = FindAddon();
+        if (addon is not null)
+        {
+            this.ReadNameTexts(addon);
+            this.ReadCharacters(addon);
+            this.UpdateTitleLines(addon);
         }
+
+        this.Rebake();
+        rollback.Cancel();
     }
 
     private delegate byte AllocateBakeDelegate(BakePlateRenderer* renderer, NamePlateObject* obj);
@@ -172,7 +153,7 @@ internal sealed unsafe class NamePlateText : IDisposable
     public void Remeasure()
     {
         // The fonts the faces were chosen by may have changed.
-        Array.Clear(this._characters);
+        this.ClearCharacters();
         this.Rebake();
         var addon = FindAddon();
         if (addon is null)
@@ -238,37 +219,44 @@ internal sealed unsafe class NamePlateText : IDisposable
         // All removals first, in case a node moved to another index.
         for (var i = 0; i < NumNamePlateObjects; i++)
         {
-            if (this._nameTexts[i] != 0 && this._nameTexts[i] != (nint)objects[i].NameText)
-                this._replacer.Context.RemoveNodeFaces(this._nameTexts[i]);
+            if (this._slots[i].NameText != 0 && this._slots[i].NameText != (nint)objects[i].NameText)
+                this._replacer.Context.RemoveNodeFaces(this._slots[i].NameText);
         }
 
         for (var i = 0; i < NumNamePlateObjects; i++)
         {
             var node = (nint)objects[i].NameText;
-            if (node == this._nameTexts[i])
+            if (node == this._slots[i].NameText)
                 continue;
-            this._nameTexts[i] = node;
+            this._slots[i].NameText = node;
             if (node != 0)
-                this._replacer.Context.SetNodeFaces(node, this._faces[i]);
+                this._replacer.Context.SetNodeFaces(node, this._slots[i].Faces);
         }
     }
 
     private void OnPreFinalize(AddonEvent type, AddonArgs args)
     {
         this.ForgetNameTexts();
-        Array.Clear(this._characters);
+        this.ClearCharacters();
         this._bakeScales.Clear();
+    }
+
+    private void ClearCharacters()
+    {
+        for (var i = 0; i < this._slots.Length; i++)
+            this._slots[i].Character = default;
     }
 
     private void ForgetNameTexts()
     {
-        foreach (var node in this._nameTexts)
+        for (var i = 0; i < this._slots.Length; i++)
         {
-            if (node != 0)
-                this._replacer.Context.RemoveNodeFaces(node);
+            if (this._slots[i].NameText != 0)
+            {
+                this._replacer.Context.RemoveNodeFaces(this._slots[i].NameText);
+                this._slots[i].NameText = 0;
+            }
         }
-
-        Array.Clear(this._nameTexts);
     }
 
     // OnRequestedUpdate measures plates' text, possibly before any is drawn.
@@ -321,16 +309,17 @@ internal sealed unsafe class NamePlateText : IDisposable
                                  ? ui3d->NamePlateObjectInfoPointers[i].Value
                                  : null;
             var gameObject = objectInfo is null ? null : objectInfo->GameObject;
-            if (this._characters[index].Matches(gameObject, data.NamePlateKind))
+            ref var slot = ref this._slots[index];
+            if (slot.Character.Matches(gameObject, data.NamePlateKind))
                 continue;
-            this._characters[index] = new(gameObject, data.NamePlateKind);
+            slot.Character = new(gameObject, data.NamePlateKind);
 
             var obj = gameObject is null ? null : Plugin.ObjectTable[gameObject->ObjectIndex];
-            var old = this._faces[index];
+            var old = slot.Faces;
             var faces = this.ChooseFaces(obj, data.NamePlateKind) with { Title = old.Title };
-            this._faces[index] = faces;
-            if (this._nameTexts[index] != 0)
-                this._replacer.Context.SetNodeFaces(this._nameTexts[index], faces);
+            slot.Faces = faces;
+            if (slot.NameText != 0)
+                this._replacer.Context.SetNodeFaces(slot.NameText, faces);
             if (old.Face == faces.Face && old.OtherLines == faces.OtherLines)
                 continue;
             if (objects[index].NameText is not null)
@@ -341,7 +330,19 @@ internal sealed unsafe class NamePlateText : IDisposable
 
     private void RefreshNodeFaces(nint node)
     {
-        if (node == 0 || Array.IndexOf(this._nameTexts, node) is not (var index and >= 0))
+        if (node == 0)
+            return;
+        var index = -1;
+        for (var i = 0; i < this._slots.Length; i++)
+        {
+            if (this._slots[i].NameText == node)
+            {
+                index = i;
+                break;
+            }
+        }
+
+        if (index < 0)
             return;
         var array = NamePlateNumberArray.Instance();
         var stage = AtkStage.Instance();
@@ -378,12 +379,13 @@ internal sealed unsafe class NamePlateText : IDisposable
 
     private void SetTitleLines(int index, TitleLines title)
     {
-        if (this._faces[index].Title == title)
+        ref var slot = ref this._slots[index];
+        if (slot.Faces.Title == title)
             return;
-        var faces = this._faces[index] with { Title = title };
-        this._faces[index] = faces;
-        if (this._nameTexts[index] != 0)
-            this._replacer.Context.SetNodeFaces(this._nameTexts[index], faces);
+        var faces = slot.Faces with { Title = title };
+        slot.Faces = faces;
+        if (slot.NameText != 0)
+            this._replacer.Context.SetNodeFaces(slot.NameText, faces);
     }
 
     private static TitleLines DetermineTitleLines(int drawFlags, byte* titlePtr, AtkTextNode* node)
@@ -407,24 +409,33 @@ internal sealed unsafe class NamePlateText : IDisposable
     {
         var name = obj?.Name.TextValue ?? string.Empty;
         var world = obj is IPlayerCharacter { HomeWorld.ValueNullable: { } row } ? row.Name.ExtractText() : string.Empty;
-        var rule = name.Length == 0 ? null
-                   : TextFaceNames.TryGetNamePlateRule(TextFaceNames.NamePlateRuleName(name, world), out _) ? TextFaceNames.NamePlateRuleName(name, world)
-                   : TextFaceNames.TryGetNamePlateRule(TextFaceNames.NamePlateRuleName(name, string.Empty), out _) ? TextFaceNames.NamePlateRuleName(name, string.Empty)
-                   : null;
+        string? rule = null;
+        TextFace ruleFace = TextFace.Default;
+        if (name.Length != 0)
+        {
+            var withWorld = TextFaceNames.NamePlateRuleName(name, world);
+            if (TextFaceNames.TryGetNamePlateRule(withWorld, out ruleFace))
+            {
+                rule = withWorld;
+            }
+            else if (world.Length != 0)
+            {
+                var anyWorld = TextFaceNames.NamePlateRuleName(name, string.Empty);
+                if (TextFaceNames.TryGetNamePlateRule(anyWorld, out ruleFace))
+                    rule = anyWorld;
+            }
+        }
 
-        var face = rule is not null && this.WithFonts(rule) is { } ruleFace ? ruleFace
+        var face = rule is not null && this._replacer.HasOwnFonts(ruleFace) ? ruleFace
                    : this._replacer.HasOwnFonts(TextFaceNames.KindFace(kind)) ? TextFaceNames.KindFace(kind)
                    : TextFace.NamePlate;
-        var title = rule is not null && this.WithFonts(TextFaceNames.NamePlateRuleTitleName(rule)) is { } ruleTitle ? ruleTitle : TextFace.NamePlateTitle;
+        var title = rule is not null
+                    && TextFaceNames.TryGetNamePlateRule(TextFaceNames.NamePlateRuleTitleName(rule), out var ruleTitle)
+                    && this._replacer.HasOwnFonts(ruleTitle)
+                        ? ruleTitle
+                        : TextFace.NamePlateTitle;
         return new(face, title);
     }
-
-    private TextFace? WithFonts(string rule) =>
-        TextFaceNames.TryGetNamePlateRule(rule, out var face) && this._replacer.HasOwnFonts(face) ? face : null;
-
-
-    // The transform is a 2x2 matrix of floats, row by row.
-    private static ref float Transform(AtkResNode* node, int index) => ref ((float*)&node->Transform)[index];
 
     // OnRequestedUpdate scaled the plate by this update's distance factor, which it stored as the bake alpha, factor^(1/4) * 255.
     private static bool TryGetFullSizeScale(NamePlateObject* obj, out float fullSize)
@@ -489,10 +500,8 @@ internal sealed unsafe class NamePlateText : IDisposable
             return;
         }
 
-        var transform = stackalloc float[4];
-        for (var i = 0; i < 4; i++)
-            transform[i] = Transform(node, i);
-        var shown = MathF.Sqrt((transform[0] * transform[0]) + (transform[1] * transform[1]));
+        var saved = node->Transform;
+        var shown = MathF.Sqrt((saved.M11 * saved.M11) + (saved.M12 * saved.M12));
 
         // Plates shown over 100 percent up close or when targeted outgrow their bake, and are drawn live until baked again.
         var obj = bake->Object;
@@ -504,8 +513,9 @@ internal sealed unsafe class NamePlateText : IDisposable
         var (width, height) = (node->Width, node->Height);
         var textYOffset = bake->TextYOffset;
         var exact = MathF.Abs((shown / scale) - 1) < ScaleTolerance;
-        for (var i = 0; i < 4; i++)
-            Transform(node, i) = exact ? i is 0 or 3 ? 1 : 0 : transform[i] / scale;
+        node->Transform = exact
+                              ? new() { M11 = 1, M12 = 0, M21 = 0, M22 = 1 }
+                              : new() { M11 = saved.M11 / scale, M12 = saved.M12 / scale, M21 = saved.M21 / scale, M22 = saved.M22 / scale };
 
         node->Width = (ushort)Math.Min(ushort.MaxValue, Misc.StdRound(width * scale));
         node->Height = (ushort)Math.Min(ushort.MaxValue, Misc.StdRound(height * scale));
@@ -516,8 +526,7 @@ internal sealed unsafe class NamePlateText : IDisposable
         }
         finally
         {
-            for (var i = 0; i < 4; i++)
-                Transform(node, i) = transform[i];
+            node->Transform = saved;
             (node->Width, node->Height) = (width, height);
             bake->TextYOffset = textYOffset;
         }
@@ -543,6 +552,13 @@ internal sealed unsafe class NamePlateText : IDisposable
         {
             *liveMode = saved;
         }
+    }
+
+    private struct PlateSlot
+    {
+        public nint NameText;
+        public NodeFaces Faces;
+        public PlateCharacter Character;
     }
 
     /// <summary>What a plate's faces are chosen by: its character's name and world, and its kind.</summary>

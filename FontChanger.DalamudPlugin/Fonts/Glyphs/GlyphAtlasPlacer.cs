@@ -20,7 +20,7 @@ internal sealed record GameTextureSource(Pointer<KernelTexture> Texture, int X, 
 /// Puts a glyph's pixels in its atlas when it is drawn, reads those of glyphs copied from the game's fonts at Present, and makes
 /// room in full atlases.
 /// </summary>
-internal sealed unsafe class GlyphAtlasPlacer(GlyphStore store, ReplacementFontTable copies) : IDisposable
+internal sealed unsafe class GlyphAtlasPlacer(GlyphStore store, ReplacementFontTable copies)
 {
     // When an atlas is full, its least recently drawn plane is reused, at most this often.
     private const long EvictIntervalMs = 1000;
@@ -140,8 +140,6 @@ internal sealed unsafe class GlyphAtlasPlacer(GlyphStore store, ReplacementFontT
         this.Clear();
         this._textures.Clear();
     }
-
-    public void Dispose() => this._textures.Dispose();
 
     private static RasterGlyph WithSourcePixels(RasterGlyph box, GameTextureSource s, byte[] sourceAlpha)
     {

@@ -64,7 +64,10 @@ internal sealed partial class ConfigWindow
             Label("Digits");
             var monospaced = source.MonospacedDigits;
             if (ImGui.Checkbox("Monospaced", ref monospaced))
-                t._plugin.Presets.Replace(family, index, source with { MonospacedDigits = monospaced });
+            {
+                t._plugin.Configuration.ReplaceSource(family, index, source with { MonospacedDigits = monospaced });
+                t._plugin.SaveConfiguration();
+            }
 
             Label("Size");
             t.Slider("Non-CJK##size", string.Empty, -15, 15, adjustments.NonCjkSize, family, index, source, v => adjustments with { NonCjkSize = v });
@@ -123,7 +126,8 @@ internal sealed partial class ConfigWindow
     private void Apply(string family, int index, FontSource source, FontAdjustments adjustments)
     {
         this._pendingAdjustments = null;
-        this._plugin.Presets.Replace(family, index, source with { Adjustments = adjustments });
+        this._plugin.Configuration.ReplaceSource(family, index, source with { Adjustments = adjustments });
+        this._plugin.SaveConfiguration();
     }
 
     private void Slider(string label, string suffix, int min, int max, float fraction, string family, int index, FontSource source, Func<float, FontAdjustments> with)

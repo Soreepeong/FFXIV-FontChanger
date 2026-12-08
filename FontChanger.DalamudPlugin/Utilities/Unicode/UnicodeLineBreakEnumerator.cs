@@ -3,21 +3,12 @@ using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Text;
-using System.Threading;
 
 using Lumina.Text;
-
-using TerraFX.Interop.DirectX;
 
 using static FontChanger.DalamudPlugin.Utilities.Unicode.UnicodeEastAsianWidthClass;
 using static FontChanger.DalamudPlugin.Utilities.Unicode.UnicodeGeneralCategory;
 using static FontChanger.DalamudPlugin.Utilities.Unicode.UnicodeLineBreakClass;
-
-using IDWriteFactoryPtr = TerraFX.Interop.Windows.ComPtr<TerraFX.Interop.DirectX.IDWriteFactory>;
-using IDWriteTextFormatPtr = TerraFX.Interop.Windows.ComPtr<TerraFX.Interop.DirectX.IDWriteTextFormat>;
-using IDWriteTextLayoutPtr = TerraFX.Interop.Windows.ComPtr<TerraFX.Interop.DirectX.IDWriteTextLayout>;
-using IID = TerraFX.Interop.Windows.IID;
-using IUnknown = TerraFX.Interop.Windows.IUnknown;
 
 namespace FontChanger.DalamudPlugin.Utilities.Unicode;
 
@@ -27,11 +18,11 @@ namespace FontChanger.DalamudPlugin.Utilities.Unicode;
 /// (object replacement character).</remarks>
 public ref struct UnicodeLineBreakEnumerator
 {
-    private readonly UtfEnumeratorFlags enumeratorFlags;
-    private readonly bool findWords;
+    private readonly Func<string, int[]>? findWordStarts;
     private readonly int dataLength;
 
     private UtfEnumerator enumerator;
+    private bool finished;
 
     // For breaking South Asian text between words.
     private int complexContextEnd;
@@ -53,34 +44,14 @@ public ref struct UnicodeLineBreakEnumerator
     private int consecutiveRegionalIndicators;
     private NumberState number;
 
-    // ReSharper disable IntroduceOptionalParameters.Global
-    // ^ prevent API change + consistency
-
     /// <summary>Initializes a new instance of the <see cref="UnicodeLineBreakEnumerator"/> struct.</summary>
-    /// <param name="data">UTF-N byte sequence.</param>
-    /// <param name="enumeratorFlags">Flags to pass to sub-enumerator.</param>
-    /// <param name="findWords">Detect South Asian languages' words to break them in a better way.</param>
-    public UnicodeLineBreakEnumerator(
-        ReadOnlySpan<byte> data,
-        UtfEnumeratorFlags enumeratorFlags = default,
-        bool findWords = true)
+    /// <param name="data">UTF-8 byte sequence.</param>
+    /// <param name="findWordStarts">Optional callback returning word-start UTF-16 indices for South Asian runs.</param>
+    public UnicodeLineBreakEnumerator(ReadOnlySpan<byte> data, Func<string, int[]>? findWordStarts = null)
     {
-        this.enumerator = UtfEnumerator.From(data, enumeratorFlags);
-        this.enumeratorFlags = enumeratorFlags;
+        this.enumerator = UtfEnumerator.From(data, default);
         this.dataLength = data.Length;
-        this.findWords = findWords;
-    }
-
-    private UnicodeLineBreakEnumerator(
-        int dataLength,
-        UtfEnumerator enumerator,
-        UtfEnumeratorFlags enumeratorFlags,
-        bool findWords)
-    {
-        this.dataLength = dataLength;
-        this.enumerator = enumerator;
-        this.enumeratorFlags = enumeratorFlags;
-        this.findWords = findWords;
+        this.findWordStarts = findWordStarts;
     }
 
     private enum LineBreakMode : byte
@@ -104,15 +75,12 @@ public ref struct UnicodeLineBreakEnumerator
     }
 
     /// <inheritdoc cref="IEnumerator{T}.Current"/>
-    public UnicodeLineBreakItem Current { get; private set; }
-
-    /// <summary>Gets a value indicating whether the end of the underlying span has been reached.</summary>
-    public bool Finished { get; private set; }
+    public int Current { get; private set; }
 
     /// <inheritdoc cref="IEnumerator.MoveNext"/>
     public bool MoveNext()
     {
-        if (this.Finished)
+        if (this.finished)
             return false;
 
         while (this.enumerator.MoveNext())
@@ -121,30 +89,22 @@ public ref struct UnicodeLineBreakEnumerator
             if (effectiveInt == char.MaxValue)
                 continue;
 
-            switch (this.HandleCharacter(effectiveInt))
+            if (this.HandleCharacter(effectiveInt) != LineBreakMode.Prohibited)
             {
-                case LineBreakMode.Mandatory:
-                    this.Current = new(this.enumerator.Current.ByteOffset, true);
-                    return true;
-                case LineBreakMode.Optional:
-                    this.Current = new(this.enumerator.Current.ByteOffset, false);
-                    return true;
-                case LineBreakMode.Prohibited:
-                default:
-                    continue;
+                this.Current = this.enumerator.Current.ByteOffset;
+                return true;
             }
         }
 
         // Start and end of text:
         // LB3 Always break at the end of text.
-        this.Current = new(this.dataLength, true);
-        this.Finished = true;
+        this.Current = this.dataLength;
+        this.finished = true;
         return true;
     }
 
     /// <inheritdoc cref="IEnumerable{T}.GetEnumerator"/>
-    public UnicodeLineBreakEnumerator GetEnumerator() =>
-        new(this.dataLength, this.enumerator.GetEnumerator(), this.enumeratorFlags, this.findWords);
+    public UnicodeLineBreakEnumerator GetEnumerator() => this;
 
     private static bool IsAksara(in Entry e) => e.Class is AK or AS || e.IsDottedCircle;
 
@@ -155,7 +115,7 @@ public ref struct UnicodeLineBreakEnumerator
         // LB1 Assign a line breaking class to each code point of the input. Resolve AI, CB, CJ, SA, SG, and XX into
         // other line breaking classes depending on criteria outside the scope of this algorithm.
         // => done inside Entry ctor (CB is left unresolved, as LB20 handles it)
-        var curr = new Entry(c, this.findWords && UnicodeData.LineBreak[c] is SA && this.IsWordStart());
+        var curr = new Entry(c, this.findWordStarts is not null && UnicodeData.LineBreak[c] is SA && this.IsWordStart());
         var currIsAfterZwj = this.afterZwj;
         this.afterZwj = curr.Class is ZWJ;
 
@@ -491,7 +451,7 @@ public ref struct UnicodeLineBreakEnumerator
             }
             while (e.MoveNext());
 
-            var starts = DirectWriteWordFinder.FindWordStarts(new(text, 0, length));
+            var starts = this.findWordStarts!(new(text, 0, length));
             if (this.wordStarts is null || this.wordStarts.Length < starts.Length)
                 this.wordStarts = new int[Math.Max(starts.Length, 16)];
             for (var i = 0; i < starts.Length; i++)
@@ -549,126 +509,5 @@ public ref struct UnicodeLineBreakEnumerator
         }
 
         public bool IsEastAsian => this.EastAsianWidth is F or W or H;
-    }
-
-    private static unsafe class DirectWriteWordFinder
-    {
-        private const int MaxCachedRuns = 1024;
-
-        private static readonly Lock SyncRoot = new();
-        private static readonly Dictionary<string, int[]> Cache = [];
-        private static bool initialized;
-        private static IDWriteFactoryPtr factory;
-        private static IDWriteTextFormatPtr format;
-
-        /// <summary>Finds where words start in a run of text of class SA.</summary>
-        /// <param name="text">The run.</param>
-        /// <returns>The UTF-16 indices where words start, other than 0, ascending, or none if DirectWrite is
-        /// unavailable.</returns>
-        public static int[] FindWordStarts(string text)
-        {
-            lock (SyncRoot)
-            {
-                if (Cache.TryGetValue(text, out var starts))
-                    return starts;
-
-                starts = Find(text);
-                if (Cache.Count >= MaxCachedRuns)
-                    Cache.Clear();
-                Cache.Add(text, starts);
-                return starts;
-            }
-        }
-
-        private static int[] Find(string text)
-        {
-            if (text.Length < 2 || !Initialize())
-                return [];
-
-            using var layout = default(IDWriteTextLayoutPtr);
-            fixed (char* p = text)
-            {
-                var hr = factory.Get()->CreateTextLayout(
-                    p,
-                    (uint)text.Length,
-                    format.Get(),
-                    float.MaxValue,
-                    float.MaxValue,
-                    layout.GetAddressOf());
-                if (hr.FAILED)
-                    return [];
-            }
-
-            uint count;
-            layout.Get()->GetClusterMetrics(null, 0, &count);
-            var metrics = ArrayPool<DWRITE_CLUSTER_METRICS>.Shared.Rent((int)count);
-            try
-            {
-                fixed (DWRITE_CLUSTER_METRICS* m = metrics)
-                {
-                    if (layout.Get()->GetClusterMetrics(m, count, &count).FAILED)
-                        return [];
-                }
-
-                var starts = new List<int>();
-                var position = 0;
-                foreach (ref readonly var cluster in metrics.AsSpan(0, (int)count))
-                {
-                    position += cluster.length;
-                    if (cluster.canWrapLineAfter != 0 && position < text.Length)
-                        starts.Add(position);
-                }
-
-                return starts.ToArray();
-            }
-            finally
-            {
-                ArrayPool<DWRITE_CLUSTER_METRICS>.Shared.Return(metrics);
-            }
-        }
-
-        private static bool Initialize()
-        {
-            if (initialized)
-                return format.Get() != null;
-            initialized = true;
-
-            try
-            {
-                fixed (Guid* piid = &IID.IID_IDWriteFactory)
-                {
-                    DirectX.DWriteCreateFactory(
-                        DWRITE_FACTORY_TYPE.DWRITE_FACTORY_TYPE_SHARED,
-                        piid,
-                        (IUnknown**)factory.GetAddressOf()).ThrowOnError();
-                }
-
-#pragma warning disable SA1519 // Braces should not be omitted from multi-line child statement
-                // just need some value to supply; this does not affect the word finder
-                fixed (char* family = "Segoe UI")
-                fixed (char* locale = "en-us")
-                {
-                    factory.Get()->CreateTextFormat(
-                        family,
-                        null,
-                        DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL,
-                        DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH.DWRITE_FONT_STRETCH_NORMAL,
-                        12,
-                        locale,
-                        format.GetAddressOf()).ThrowOnError();
-                }
-#pragma warning restore SA1519 // Braces should not be omitted from multi-line child statement
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                Serilog.Log.Warning(ex, "DirectWrite is unavailable; SA text is not broken between words");
-                factory.Dispose();
-                format.Dispose();
-                return false;
-            }
-        }
     }
 }

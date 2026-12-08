@@ -4,6 +4,7 @@ using System.Text;
 
 using FontChanger.DalamudPlugin.Fonts.Enums;
 using FontChanger.DalamudPlugin.Fonts.Records;
+using FontChanger.Presets.Records;
 
 namespace FontChanger.DalamudPlugin.Fonts.Faces;
 
@@ -13,10 +14,7 @@ namespace FontChanger.DalamudPlugin.Fonts.Faces;
 /// </summary>
 internal interface IFaceSource : IDisposable
 {
-    IEnumerable<Rune> Codepoints { get; }
-
-    /// <summary>A DWRITE_MEASURING_MODE shared by the whole font, so that its elements' text lines up; ignored without DirectWrite.</summary>
-    int MeasureMode { set { } }
+    IReadOnlyList<RuneRange> CodepointRanges { get; }
 
     /// <summary>Glyph IDs are glyph indices for outline fonts and codepoints otherwise; 0 is no glyph.</summary>
     uint GetGlyphId(Rune rune);
@@ -51,7 +49,4 @@ internal interface IFaceSource : IDisposable
 
     /// <summary>Gets a value indicating whether <see cref="Rasterize"/> may run on several threads at once, while nothing else uses the source.</summary>
     bool RasterizesConcurrently => false;
-
-    /// <summary>Gets a value indicating whether its glyphs are bitmaps already, which drawing only scales.</summary>
-    bool DrawsBitmaps => false;
 }

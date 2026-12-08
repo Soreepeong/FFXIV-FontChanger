@@ -43,7 +43,7 @@
 		<Exec Command="&quot;$([System.IO.Path]::ChangeExtension('$(ShaderGenPath)', '.exe'))&quot; &quot;Fonts\Shaders\FontEdgePS.hlsl&quot; &quot;$(IntermediateOutputPath)FontEdgePS.cso&quot;"/>
 		<Copy SourceFiles="$(IntermediateOutputPath)FontEdgePS.cso" DestinationFolder="Fonts\Shaders"/>
 		<ItemGroup>
-			<FileWrites Include="$(IntermediateOutputPath)FontEdgePS.cso;$(IntermediateOutputPath)FontEdgePS.hlsl;$(IntermediateOutputPath)FontEdgePS.asm"/>
+			<FileWrites Include="$(IntermediateOutputPath)FontEdgePS.cso;$(IntermediateOutputPath)FontEdgePS.asm"/>
 		</ItemGroup>
 	</Target>
 	<Target Name="CompileSubpixelShaders" DependsOnTargets="ResolveShaderGen" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true' And '$(CompileShaders)' == 'true'" Inputs="Fonts\Shaders\FontSubpixelPS.hlsl;$(ShaderGenPath)" Outputs="$(IntermediateOutputPath)FontSubpixelPS.cso;$(IntermediateOutputPath)FontSubpixelHighlightPS.cso;Fonts\Shaders\FontSubpixelPS.cso;Fonts\Shaders\FontSubpixelHighlightPS.cso">

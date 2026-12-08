@@ -42,17 +42,8 @@ internal sealed partial class MergedGlyphFaceSource(
         MergeTextLine LayOut(string text, int letterSpacing);
     }
 
-    /// <summary>The inner source may be shared, so it is made with the measuring mode already set.</summary>
-    public int MeasureMode
-    {
-        set
-        {
-            if (!ReferenceEquals(textOutline, inner))
-                textOutline?.MeasureMode = value;
-        }
-    }
-
-    public override IEnumerable<Rune> Codepoints => merging.Glyphs.Keys;
+    public override IReadOnlyList<RuneRange> CodepointRanges =>
+        field ??= merging.Glyphs.Keys.Select(static r => new RuneRange(r, r)).Coalesce();
 
     public static MergedGlyphFaceSource Create(IFaceSource inner, FontElement def, GlyphMergingStruct merging, DirectWriteServices services, string fontName)
     {

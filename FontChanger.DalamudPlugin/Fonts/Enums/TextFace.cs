@@ -30,8 +30,8 @@ internal static class TextFaceNames
     public const string NamePlates = "Nameplates";
     public const string NamePlateTitles = "Nameplate titles";
     public const string NamePlateRulePrefix = "Nameplate: ";
-    public const string NamePlateRuleTitlePrefix = "Nameplate title: ";
-    public const TextFace FirstNamePlateRule = (TextFace)100;
+    private const string NamePlateRuleTitlePrefix = "Nameplate title: ";
+    private const TextFace FirstNamePlateRule = (TextFace)100;
 
     public static readonly IReadOnlyList<(UIObjectKind Kind, string Label)> NamePlateKinds =
     [
@@ -72,7 +72,7 @@ internal static class TextFaceNames
 
     public static TextFace KindFace(UIObjectKind kind) => (byte)kind < NamePlateKinds.Count ? TextFace.NamePlateKind + (byte)kind : TextFace.NamePlate;
 
-    public static bool IsNamePlateKind(TextFace face) => face >= TextFace.NamePlateKind && face < TextFace.NamePlateKind + NamePlateKinds.Count;
+    private static bool IsNamePlateKind(TextFace face) => face >= TextFace.NamePlateKind && face < TextFace.NamePlateKind + NamePlateKinds.Count;
 
     public static bool IsNamePlateRule(TextFace face) => face >= FirstNamePlateRule;
 
@@ -93,6 +93,13 @@ internal static class TextFaceNames
         world.Length == 0 ? $"{NamePlateRulePrefix}{characterName}" : $"{NamePlateRulePrefix}{characterName}@{world}";
 
     public static string NamePlateRuleTitleName(string rule) => NamePlateRuleTitlePrefix + rule[NamePlateRulePrefix.Length..];
+
+    /// <summary>Registers a nameplate rule and its title face so <see cref="TryGetNamePlateRule"/> finds them before fonts load.</summary>
+    public static void RegisterNamePlateRule(string rule)
+    {
+        TryGetFace(rule, out _);
+        TryGetFace(NamePlateRuleTitleName(rule), out _);
+    }
 
     /// <summary>Only finds rules seen by now, by <see cref="TryGetFace"/>.</summary>
     public static bool TryGetNamePlateRule(string rule, out TextFace face) => ByName.TryGetValue(rule, out face) && IsNamePlateRule(face);

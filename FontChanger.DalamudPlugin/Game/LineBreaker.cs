@@ -1,6 +1,6 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
-using System.Text;
 
 using Dalamud.Hooking;
 
@@ -14,6 +14,8 @@ using FontChanger.DalamudPlugin.Utilities.Unicode;
 using Lumina.Text.Payloads;
 using Lumina.Text.ReadOnly;
 
+using TerraFX.Interop.DirectX;
+
 namespace FontChanger.DalamudPlugin.Game;
 
 internal sealed unsafe class LineBreaker : IDisposable
@@ -21,14 +23,20 @@ internal sealed unsafe class LineBreaker : IDisposable
     // The game turns the NonBreakingSpace and Hyphen macros into these bytes in the words it splits.
     private const byte NonBreakingSpaceChar = 0x1D;
     private const byte HyphenChar = 0x1E;
+    private const int MaxCachedWordRuns = 1024;
 
     private readonly FontReplacer _replacer;
     private readonly Hook<SplitWordDelegate> _splitWordHook;
+    private readonly Func<string, int[]> _findWordStarts;
+    private readonly Dictionary<string, int[]> _wordCache = [];
 
-    private readonly StringBuilder _text = new();
     private readonly List<Unit> _units = [];
-    private bool[] _clusterEnd = new bool[64];
-    private bool[] _wrapAfter = new bool[64];
+    private MyComPtr<IDWriteTextFormat> _wordFormat;
+    private bool _wordFormatInitialized;
+    private byte[] _bytes = new byte[128];
+    private int _byteLength;
+    private bool[] _clusterEnd = new bool[128];
+    private bool[] _wrapAfter = new bool[128];
 
     // Decided at a word's first split, as its later splits can't switch to the game's.
     private bool _splittingOwnWord;
@@ -36,13 +44,19 @@ internal sealed unsafe class LineBreaker : IDisposable
     public LineBreaker(FontReplacer replacer)
     {
         this._replacer = replacer;
+        this._findWordStarts = this.FindWordStarts;
         this._splitWordHook = Plugin.GameInterop.HookFromAddress<SplitWordDelegate>(AtkFontCodeModule.Addresses.SplitWord.Value, this.SplitWordDetour);
         this._splitWordHook.Enable();
     }
 
     private delegate uint SplitWordDelegate(AtkFontCodeModule* wrapper, int width, int unused, byte* word, byte* measuredWord, byte lineStart);
 
-    public void Dispose() => this._splitWordHook.Dispose();
+    public void Dispose()
+    {
+        this._splitWordHook.Dispose();
+        this._wordFormat.Dispose();
+        this._wordCache.Clear();
+    }
 
     // Only words with characters that join clusters or need dictionary breaks (class SA) are split here; the game splits the rest.
     private static bool NeedsClusters(byte* p)
@@ -114,15 +128,14 @@ internal sealed unsafe class LineBreaker : IDisposable
         if (fit >= count)
             return (uint)count;
 
-        if (this._clusterEnd.Length <= this._text.Length)
+        var needed = this._byteLength + 1;
+        if (this._clusterEnd.Length < needed)
         {
-            this._clusterEnd = new bool[this._text.Length * 2];
-            this._wrapAfter = new bool[this._text.Length * 2];
+            this._clusterEnd = new bool[needed * 2];
+            this._wrapAfter = new bool[needed * 2];
         }
 
-        var chars = this._text.Length <= 512 ? stackalloc char[this._text.Length] : new char[this._text.Length];
-        this._text.CopyTo(0, chars, chars.Length);
-        GetBreaks(chars, this._clusterEnd.AsSpan(0, chars.Length + 1), this._wrapAfter.AsSpan(0, chars.Length + 1));
+        this.GetBreaks(this._bytes.AsSpan(0, this._byteLength), this._clusterEnd.AsSpan(0, needed), this._wrapAfter.AsSpan(0, needed));
 
         var best = LastEndAtOrBefore(this._wrapAfter, fit);
 
@@ -158,41 +171,25 @@ internal sealed unsafe class LineBreaker : IDisposable
         }
 
         // A macro has no text of its own, so a break after it is at the end of the text before it.
-        bool EndsAt(bool[] breaks, int k) => this._units[k - 1].TextEnd is var end and > 0 && breaks[end];
+        bool EndsAt(bool[] breaks, int k) => this._units[k - 1].ByteEnd is var end and > 0 && breaks[end];
     }
 
-    // Index i of either span is the boundary after the first i UTF-16 code units, so both are one longer than the text.
-    private static void GetBreaks(ReadOnlySpan<char> text, Span<bool> clusterEnd, Span<bool> wrapAfter)
+    // Index i of either span is the boundary after the first i UTF-8 bytes, so both are one longer than the text.
+    private void GetBreaks(ReadOnlySpan<byte> bytes, Span<bool> clusterEnd, Span<bool> wrapAfter)
     {
         clusterEnd.Clear();
         wrapAfter.Clear();
-        if (text.IsEmpty)
+        if (bytes.IsEmpty)
             return;
-
-        // The segmenters read UTF-8, so each byte is mapped back to the UTF-16 code unit it belongs to.
-        var byteCount = Encoding.UTF8.GetByteCount(text);
-        var bytes = byteCount <= 1024 ? stackalloc byte[byteCount] : new byte[byteCount];
-        Encoding.UTF8.GetBytes(text, bytes);
-        var unitAt = byteCount <= 1024 ? stackalloc int[byteCount + 1] : new int[byteCount + 1];
-        for (int b = 0, u = 0; u < text.Length;)
-        {
-            Rune.DecodeFromUtf16(text[u..], out var rune, out var units);
-            unitAt.Slice(b, rune.Utf8SequenceLength).Fill(u);
-            b += rune.Utf8SequenceLength;
-            u += units;
-        }
-
-        unitAt[byteCount] = text.Length;
 
         // A boundary comes before the byte it is at.
         foreach (var offset in new UnicodeGraphemeClusterEnumerator(bytes))
-            clusterEnd[unitAt[offset]] = true;
+            clusterEnd[offset] = true;
 
-        foreach (var bp in new UnicodeLineBreakEnumerator(bytes))
+        foreach (var offset in new UnicodeLineBreakEnumerator(bytes, this._findWordStarts))
         {
-            var at = unitAt[bp.ByteOffset];
-            if (clusterEnd[at])
-                wrapAfter[at] = true;
+            if (clusterEnd[offset])
+                wrapAfter[offset] = true;
         }
     }
 
@@ -200,8 +197,7 @@ internal sealed unsafe class LineBreaker : IDisposable
     private void Decode(byte* p)
     {
         this._units.Clear();
-        this._text.Clear();
-        Span<char> utf16 = stackalloc char[2];
+        this._byteLength = 0;
         while (*p != 0)
         {
             if (*p == ReadOnlySeString.Stx)
@@ -211,8 +207,8 @@ internal sealed unsafe class LineBreaker : IDisposable
                     break;
                 var icon = (MacroCode)p[1] is MacroCode.Icon or MacroCode.Icon2;
                 if (icon)
-                    this._text.Append('￼');
-                this._units.Add(new(!icon, this._text.Length));
+                    this.AppendBytes("\uFFFC"u8);
+                this._units.Add(new(!icon, this._byteLength));
                 p += length;
                 continue;
             }
@@ -220,19 +216,119 @@ internal sealed unsafe class LineBreaker : IDisposable
             var n = GameUtf8.CharacterLength(p);
             if (n == 0)
                 break;
-            var rune = *p switch
-            {
-                NonBreakingSpaceChar => new(0xA0),
-                HyphenChar => new('-'),
-                _ => GameUtf8.TryDecode(p, n, out var r) ? r : Rune.ReplacementChar,
-            };
+            if (*p == NonBreakingSpaceChar)
+                this.AppendBytes("\u00A0"u8);
+            else if (*p == HyphenChar)
+                this.AppendBytes("-"u8);
+            else if (GameUtf8.TryDecode(p, n, out _))
+                this.AppendBytes(new(p, n));
+            else
+                this.AppendBytes("\uFFFD"u8);
 
-            this._text.Append(utf16[..rune.EncodeToUtf16(utf16)]);
-            this._units.Add(new(false, this._text.Length));
+            this._units.Add(new(false, this._byteLength));
             p += n;
         }
     }
 
-    // IsMacro is set only for macros that take no room; TextEnd indexes the UTF-16 text.
-    private readonly record struct Unit(bool IsMacro, int TextEnd);
+    private void AppendBytes(ReadOnlySpan<byte> data)
+    {
+        var needed = this._byteLength + data.Length;
+        if (this._bytes.Length < needed)
+            Array.Resize(ref this._bytes, Math.Max(needed, this._bytes.Length * 2));
+        data.CopyTo(this._bytes.AsSpan(this._byteLength));
+        this._byteLength = needed;
+    }
+
+    private int[] FindWordStarts(string text)
+    {
+        if (this._wordCache.TryGetValue(text, out var starts))
+            return starts;
+
+        starts = this.FindWordStartsDirectWrite(text);
+        if (this._wordCache.Count >= MaxCachedWordRuns)
+            this._wordCache.Clear();
+        this._wordCache.Add(text, starts);
+        return starts;
+    }
+
+    private int[] FindWordStartsDirectWrite(string text)
+    {
+        if (text.Length < 2 || !this.EnsureWordFormat())
+            return [];
+
+        using var layout = default(MyComPtr<IDWriteTextLayout>);
+        fixed (char* p = text)
+        {
+            if (this._replacer.Services.Factory.CreateTextLayout(
+                    p,
+                    (uint)text.Length,
+                    this._wordFormat.Value,
+                    float.MaxValue,
+                    float.MaxValue,
+                    layout.GetAddressOf()).FAILED)
+                return [];
+        }
+
+        uint count;
+        layout.Value->GetClusterMetrics(null, 0, &count);
+        var metrics = ArrayPool<DWRITE_CLUSTER_METRICS>.Shared.Rent((int)count);
+        try
+        {
+            fixed (DWRITE_CLUSTER_METRICS* m = metrics)
+            {
+                if (layout.Value->GetClusterMetrics(m, count, &count).FAILED)
+                    return [];
+            }
+
+            var starts = new List<int>();
+            var position = 0;
+            foreach (ref readonly var cluster in metrics.AsSpan(0, (int)count))
+            {
+                position += cluster.length;
+                if (cluster.canWrapLineAfter != 0 && position < text.Length)
+                    starts.Add(position);
+            }
+
+            return [.. starts];
+        }
+        finally
+        {
+            ArrayPool<DWRITE_CLUSTER_METRICS>.Shared.Return(metrics);
+        }
+    }
+
+    private bool EnsureWordFormat()
+    {
+        if (this._wordFormatInitialized)
+            return this._wordFormat;
+        this._wordFormatInitialized = true;
+
+        try
+        {
+            fixed (char* family = "Segoe UI")
+            fixed (char* locale = "en-us")
+            {
+                this._replacer.Services.Factory.CreateTextFormat(
+                    family,
+                    null,
+                    DWRITE_FONT_WEIGHT.DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE.DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH.DWRITE_FONT_STRETCH_NORMAL,
+                    12,
+                    locale,
+                    this._wordFormat.GetAddressOf()).ThrowOnError();
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex, "DirectWrite is unavailable; SA text is not broken between words");
+            this._wordFormat.Dispose();
+            return false;
+        }
+    }
+
+    // IsMacro is set only for macros that take no room; ByteEnd indexes the UTF-8 buffer.
+    private readonly record struct Unit(bool IsMacro, int ByteEnd);
 }

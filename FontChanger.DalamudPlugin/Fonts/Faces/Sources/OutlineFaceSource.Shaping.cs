@@ -46,7 +46,7 @@ internal sealed unsafe partial class OutlineFaceSource
         var features = this.GetFeatures();
         var locale = this.Def.Lookup.LanguageCode.Length != 0 ? this.Def.Lookup.LanguageCode : "en-us";
         var featureLength = (uint)length;
-        var measureMode = this.MeasureMode;
+        var measureMode = this.Def.DirectWrite.MeasureMode;
 
         fixed (char* t = text)
         fixed (char* l = locale)

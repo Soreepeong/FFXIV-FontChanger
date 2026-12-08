@@ -19,10 +19,12 @@ internal sealed partial class ConfigWindow
             return;
         }
 
-        if (t._selectedFamily is null || !(TextFaceNames.TryGetFace(t._selectedFamily, out var face) && TextFaceNames.IsNamePlates(face)))
-            t.SelectFamily(TextFaceNames.NamePlates);
+        if (t._selectedNamePlateTabFamily is null || !(TextFaceNames.TryGetFace(t._selectedNamePlateTabFamily, out var face) && TextFaceNames.IsNamePlates(face)))
+            t._selectedNamePlateTabFamily = TextFaceNames.NamePlates;
 
+        t._selectedFamily = t._selectedNamePlateTabFamily;
         t.DrawFamiliesAndChain(static t => t.DrawNamePlateList());
+        t._selectedNamePlateTabFamily = t._selectedFamily;
     }
 
     private void DrawNamePlateList()
@@ -33,7 +35,7 @@ internal sealed partial class ConfigWindow
         ImGui.Separator();
         ImGui.TextDisabled("By kind");
         foreach (var (kind, label) in TextFaceNames.NamePlateKinds)
-            this.DrawFamilyItem(TextFaceNames.NameOf(TextFaceNames.KindFace(kind)), ToTitle(label));
+            this.DrawFamilyItem(TextFaceNames.NameOf(TextFaceNames.KindFace(kind)), char.ToUpperInvariant(label[0]) + label[1..]);
 
         ImGui.Separator();
         ImGui.TextDisabled("By character");
@@ -79,10 +81,10 @@ internal sealed partial class ConfigWindow
                 if (!configuration.NamePlateRules.Contains(rule, StringComparer.OrdinalIgnoreCase))
                 {
                     configuration.NamePlateRules = configuration.NamePlateRules.Add(rule);
-                    this.SaveConfiguration();
+                    this._plugin.SaveConfiguration();
                 }
 
-                Plugin.RegisterNamePlateRule(rule);
+                TextFaceNames.RegisterNamePlateRule(rule);
                 this.SelectFamily(rule);
                 this._newRuleName = this._newRuleWorld = string.Empty;
                 ImGui.CloseCurrentPopup();
@@ -94,9 +96,9 @@ internal sealed partial class ConfigWindow
     {
         var configuration = this._plugin.Configuration;
         configuration.NamePlateRules = configuration.NamePlateRules.RemoveAll(r => string.Equals(r, rule, StringComparison.OrdinalIgnoreCase));
-        this.SaveConfiguration();
-        this._plugin.Presets.Clear(rule);
-        this._plugin.Presets.Clear(TextFaceNames.NamePlateRuleTitleName(rule));
+        configuration.ClearSources(rule);
+        configuration.ClearSources(TextFaceNames.NamePlateRuleTitleName(rule));
+        this._plugin.SaveConfiguration();
         this.SelectFamily(TextFaceNames.NamePlates);
     }
 }

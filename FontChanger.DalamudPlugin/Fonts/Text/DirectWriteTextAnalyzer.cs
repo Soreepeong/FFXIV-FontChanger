@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Unicode;
 
 using FontChanger.DalamudPlugin.Fonts.Records;
 using FontChanger.DalamudPlugin.Utilities;
@@ -16,6 +17,32 @@ namespace FontChanger.DalamudPlugin.Fonts.Text;
 
 internal sealed unsafe class DirectWriteTextAnalyzer(DirectWriteServices services)
 {
+    private static readonly RuneRange[] RightToLeftRanges = RuneRangeExtensions.Coalesce(
+    [
+        UnicodeRanges.Hebrew,
+        UnicodeRanges.Arabic,
+        UnicodeRanges.Syriac,
+        UnicodeRanges.ArabicSupplement,
+        UnicodeRanges.Thaana,
+        UnicodeRanges.NKo,
+        UnicodeRanges.Samaritan,
+        UnicodeRanges.Mandaic,
+        UnicodeRanges.SyriacSupplement,
+        UnicodeRanges.ArabicExtendedB,
+        UnicodeRanges.ArabicExtendedA,
+        UnicodeRanges.ArabicPresentationFormsA,
+        UnicodeRanges.ArabicPresentationFormsB,
+
+        // The Hebrew part of Alphabetic Presentation Forms.
+        .. RuneRange.From(0xFB1D, 0xFB4F),
+
+        // The right-to-left SMP blocks, from Cypriot Syllabary to Elymaic.
+        .. RuneRange.From(0x10800, 0x10FFF),
+
+        // Mende Kikakui to Arabic Mathematical Alphabetic Symbols, all right-to-left.
+        .. RuneRange.From(0x1E800, 0x1EFFF),
+    ]).ToArray();
+
     private DWRITE_SCRIPT_ANALYSIS[] _scripts = new DWRITE_SCRIPT_ANALYSIS[256];
 
     /// <summary>The runs cover all of the text, in order.</summary>
@@ -56,40 +83,37 @@ internal sealed unsafe class DirectWriteTextAnalyzer(DirectWriteServices service
     private static ScriptToken ToToken(DWRITE_SCRIPT_ANALYSIS a) => new(a.script, (int)a.shapes);
 
     private static bool IsRightToLeft(ReadOnlySpan<char> text, int index) =>
-        Rune.DecodeFromUtf16(text[index..], out var rune, out _) == OperationStatus.Done && RuneRanges.RightToLeft.Contains(rune);
+        Rune.DecodeFromUtf16(text[index..], out var rune, out _) == OperationStatus.Done && RightToLeftRanges.Contains(rune);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ScriptSink
     {
-        private void* _vtable;
-        private delegate* unmanaged<void*, Guid*, void**, int> _queryInterface;
-        private delegate* unmanaged<void*, uint> _addRef;
-        private delegate* unmanaged<void*, uint> _release;
-        private delegate* unmanaged<void*, uint, uint, DWRITE_SCRIPT_ANALYSIS*, int> _setScriptAnalysis;
-        private delegate* unmanaged<void*, uint, uint, DWRITE_LINE_BREAKPOINT*, int> _setLineBreakpoints;
-        private delegate* unmanaged<void*, uint, uint, byte, byte, int> _setBidiLevel;
-        private delegate* unmanaged<void*, uint, uint, IDWriteNumberSubstitution*, int> _setNumberSubstitution;
-        private DWRITE_SCRIPT_ANALYSIS* _scripts;
-        private uint _length;
+        private static readonly void* Vtable = AllocateVtable();
+
+        private readonly void* _vtable;
+        private readonly DWRITE_SCRIPT_ANALYSIS* _scripts;
+        private readonly uint _length;
 
         public ScriptSink(DWRITE_SCRIPT_ANALYSIS* scripts, uint length)
         {
-            this._queryInterface = &QueryInterfaceImpl;
-            this._addRef = &TextAnalysisSource.AddRefImpl;
-            this._release = &TextAnalysisSource.ReleaseImpl;
-            this._setScriptAnalysis = &SetScriptAnalysisImpl;
-            this._setLineBreakpoints = &SetLineBreakpointsImpl;
-            this._setBidiLevel = &SetBidiLevelImpl;
-            this._setNumberSubstitution = &SetNumberSubstitutionImpl;
+            this._vtable = Vtable;
             this._scripts = scripts;
             this._length = length;
         }
 
-        public IDWriteTextAnalysisSink* Get()
+        public IDWriteTextAnalysisSink* Get() => (IDWriteTextAnalysisSink*)Unsafe.AsPointer(ref this);
+
+        private static void* AllocateVtable()
         {
-            var self = (ScriptSink*)Unsafe.AsPointer(ref this);
-            this._vtable = &self->_queryInterface;
-            return (IDWriteTextAnalysisSink*)self;
+            var vtable = (void**)RuntimeHelpers.AllocateTypeAssociatedMemory(typeof(ScriptSink), sizeof(nint) * 7);
+            vtable[0] = (delegate* unmanaged<void*, Guid*, void**, int>)&QueryInterfaceImpl;
+            vtable[1] = (delegate* unmanaged<void*, uint>)&TextAnalysisSource.AddRefImpl;
+            vtable[2] = (delegate* unmanaged<void*, uint>)&TextAnalysisSource.ReleaseImpl;
+            vtable[3] = (delegate* unmanaged<void*, uint, uint, DWRITE_SCRIPT_ANALYSIS*, int>)&SetScriptAnalysisImpl;
+            vtable[4] = (delegate* unmanaged<void*, uint, uint, DWRITE_LINE_BREAKPOINT*, int>)&SetLineBreakpointsImpl;
+            vtable[5] = (delegate* unmanaged<void*, uint, uint, byte, byte, int>)&SetBidiLevelImpl;
+            vtable[6] = (delegate* unmanaged<void*, uint, uint, IDWriteNumberSubstitution*, int>)&SetNumberSubstitutionImpl;
+            return vtable;
         }
 
         [UnmanagedCallersOnly]

@@ -73,7 +73,7 @@ internal sealed class ImageFaceSource : BitmapFaceSource
         {
             foreach (var (rune, source) in this._glyphs.ToList())
             {
-                if (source.Pixels is null || !entries.TryGetProperty($"U+{rune:X4}", out var entry) || entry.ValueKind != JsonValueKind.Object)
+                if (source.Coverage is null || !entries.TryGetProperty($"U+{rune:X4}", out var entry) || entry.ValueKind != JsonValueKind.Object)
                     continue;
                 var origin = entry.TryGetProperty("pngOrigin", out var o)
                              && o.ValueKind == JsonValueKind.Array
@@ -92,9 +92,8 @@ internal sealed class ImageFaceSource : BitmapFaceSource
         }
     }
 
-    public override IEnumerable<Rune> Codepoints => this._glyphs.Keys;
-
-    public override bool DrawsBitmaps => true;
+    public override IReadOnlyList<RuneRange> CodepointRanges =>
+        field ??= this._glyphs.Keys.Select(static r => new RuneRange(r, r)).Coalesce();
 
     public static ImageFaceSource Create(FontElement element, ImageRenderer renderer)
     {
@@ -110,7 +109,7 @@ internal sealed class ImageFaceSource : BitmapFaceSource
                     if (svg is not null)
                         glyphs[rune] = Svg(svg);
                     else if (png is not null)
-                        glyphs[rune] = Bitmap(renderer, Convert.FromBase64String(png));
+                        glyphs[rune] = Bitmap(renderer, Convert.FromBase64String(png), def.BitmapCoverage);
                 }
                 catch (Exception ex)
                 {
@@ -142,7 +141,7 @@ internal sealed class ImageFaceSource : BitmapFaceSource
 
                     if (extension is not (".svg" or ".png") || !TryParseFileName(name, out var rune) || glyphs.ContainsKey(rune))
                         continue;
-                    glyphs[rune] = extension == ".svg" ? Svg(File.ReadAllText(file)) : Bitmap(renderer, File.ReadAllBytes(file));
+                    glyphs[rune] = extension == ".svg" ? Svg(File.ReadAllText(file)) : Bitmap(renderer, File.ReadAllBytes(file), def.BitmapCoverage);
                 }
                 catch (Exception ex)
                 {
@@ -188,10 +187,27 @@ internal sealed class ImageFaceSource : BitmapFaceSource
 
     private static Source Svg(string svg) => new(svg, ReadSvgMetrics(svg) ?? throw new InvalidDataException("Not an SVG document."), null, 0, 0);
 
-    private static Source Bitmap(ImageRenderer renderer, byte[] data)
+    private static Source Bitmap(ImageRenderer renderer, byte[] data, ImageCoverageMode mode)
     {
         var (pixels, width, height) = renderer.Decode(data);
-        return new(null, null, pixels, width, height);
+        if (mode == ImageCoverageMode.Auto)
+            mode = pixels.Any(p => p >> 24 != 0xFF) ? ImageCoverageMode.Alpha : ImageCoverageMode.Darkness;
+
+        var coverage = new byte[pixels.Length];
+        for (var i = 0; i < pixels.Length; i++)
+        {
+            var p = pixels[i];
+            int b = (byte)p, g = (byte)(p >> 8), r = (byte)(p >> 16), a = (byte)(p >> 24);
+            var luminance = ((2126 * r) + (7152 * g) + (722 * b) + 5000) / 10000;
+            coverage[i] = mode switch
+            {
+                ImageCoverageMode.Darkness => (byte)((255 - luminance) * a / 255),
+                ImageCoverageMode.Brightness => (byte)(luminance * a / 255),
+                _ => (byte)a,
+            };
+        }
+
+        return new(null, null, coverage, width, height);
     }
 
     private static SvgMetrics? ReadSvgMetrics(string svg)
@@ -322,7 +338,7 @@ internal sealed class ImageFaceSource : BitmapFaceSource
                 var whole = transform is { M12: 0, M21: 0 }
                             && MathF.Abs(m[0] - Misc.StdRound(m[0])) < 1e-4f
                             && MathF.Abs(m[4] - Misc.StdRound(m[4])) < 1e-4f;
-                coverage = this._renderer.DrawCoverage(this.GetBitmapCoverage(source), source.Width, source.Height, (x1, y1, x2, y2), m, width, height, whole);
+                coverage = this._renderer.DrawCoverage(source.Coverage!, source.Width, source.Height, (x1, y1, x2, y2), m, width, height, whole);
             }
 
             var glyph = new RasterGlyph(advancePx, left, top, width, height, coverage).Trimmed();
@@ -335,35 +351,11 @@ internal sealed class ImageFaceSource : BitmapFaceSource
         }
     }
 
-    private byte[] GetBitmapCoverage(Source source)
-    {
-        var pixels = source.Pixels!;
-        var mode = this._def.BitmapCoverage;
-        if (mode == ImageCoverageMode.Auto)
-            mode = pixels.Any(p => p >> 24 != 0xFF) ? ImageCoverageMode.Alpha : ImageCoverageMode.Darkness;
-
-        var coverage = new byte[pixels.Length];
-        for (var i = 0; i < pixels.Length; i++)
-        {
-            var p = pixels[i];
-            int b = (byte)p, g = (byte)(p >> 8), r = (byte)(p >> 16), a = (byte)(p >> 24);
-            var luminance = ((2126 * r) + (7152 * g) + (722 * b) + 5000) / 10000;
-            coverage[i] = mode switch
-            {
-                ImageCoverageMode.Darkness => (byte)((255 - luminance) * a / 255),
-                ImageCoverageMode.Brightness => (byte)(luminance * a / 255),
-                _ => (byte)a,
-            };
-        }
-
-        return coverage;
-    }
-
     /// <summary>
-    /// Pixels are straight-alpha BGRA; Advance is in pixels (the width if null), and OriginX/Y locate the pen on the line's
+    /// Coverage is 1 byte per pixel; Advance is in pixels (the width if null), and OriginX/Y locate the pen on the line's
     /// top within the bitmap.
     /// </summary>
-    private sealed record Source(string? Svg, SvgMetrics? SvgMetrics, uint[]? Pixels, int Width, int Height)
+    private sealed record Source(string? Svg, SvgMetrics? SvgMetrics, byte[]? Coverage, int Width, int Height)
     {
         public float? Advance { get; init; }
 

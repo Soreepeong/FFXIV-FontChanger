@@ -1,14 +1,10 @@
 using System;
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 
 using Dalamud.Interface.GameFonts;
 using Dalamud.Utility;
-
-using FFXIVClientStructs.STD;
 
 using TerraFX.Interop.DirectX;
 using TerraFX.Interop.Windows;
@@ -43,10 +39,6 @@ public static unsafe class Misc
         return g;
     }
 
-    public static nint FieldOffsetOf(this Type type, string fieldName) =>
-        type.GetField(fieldName)?.GetCustomAttribute<FieldOffsetAttribute>()?.Value
-        ?? throw new InvalidOperationException($"{type.Name}.{fieldName} has no FieldOffset attribute.");
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ThrowOnError(this HRESULT hr)
     {
@@ -54,31 +46,11 @@ public static unsafe class Misc
             Marshal.ThrowExceptionForHR(hr.Value);
     }
 
-    public static bool EndsWithAsciiIgnoreCase(this in StdString str, ReadOnlySpan<char> other) =>
-        str.Length >= (ulong)other.Length && Ascii.EqualsIgnoreCase(str.AsSpan((long)str.Length - other.Length, other.Length), other);
-
     public static HRESULT CreateFontFace(this ref IDWriteFont3 font, IDWriteFontFace5** face)
     {
         using var face3 = default(MyComPtr<IDWriteFontFace3>);
         var hr = font.CreateFontFace(face3.GetAddressOf());
         return hr.FAILED ? hr : face3.CopyTo(face);
-    }
-
-    public static HRESULT GetFirstMatchingFont(
-        this ref IDWriteFontFamily2 family,
-        DWRITE_FONT_WEIGHT weight,
-        DWRITE_FONT_STRETCH stretch,
-        DWRITE_FONT_STYLE style,
-        IDWriteFont3** font)
-    {
-        using var matched = default(MyComPtr<IDWriteFont>);
-        var hr = family.GetFirstMatchingFont(weight, stretch, style, matched.GetAddressOf());
-        return hr.FAILED ? hr : matched.CopyTo(font);
-    }
-
-    extension<T>(ref T obj) where T : unmanaged, IUnknown.Interface
-    {
-        public T* Pointer => (T*)Unsafe.AsPointer(ref obj);
     }
 
     extension<T>(ref T child) where T : unmanaged, ID3D11DeviceChild.Interface
