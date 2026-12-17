@@ -18,6 +18,7 @@ using FontChanger.DalamudPlugin.Configuration;
 using FontChanger.DalamudPlugin.Fonts.Records;
 using FontChanger.DalamudPlugin.Fonts;
 using FontChanger.DalamudPlugin.Fonts.Enums;
+using FontChanger.DalamudPlugin.Fonts.Hooks;
 using FontChanger.DalamudPlugin.PluginInterface;
 using FontChanger.DalamudPlugin.Utilities;
 
@@ -46,6 +47,11 @@ internal sealed unsafe class NamePlateText : IDisposable
     // A plate shown this much larger than its bake is baked again; within this of its bake scale it is drawn at exactly 1.
     private const float ScaleTolerance = 0.02f;
 
+    // Usable margin inside the game's bake quad after DrawBaked trims 2 px per edge.
+    private const int BuiltInMarginX = 6;
+    private const int BuiltInMarginY = 2;
+    private const int MaxPad = 64;
+
     private readonly FontReplacer _replacer;
     private readonly DisposeSafety.ScopedFinalizer _finalizer = new();
     private readonly Hook<AllocateBakeDelegate> _allocateBakeHook;
@@ -54,7 +60,7 @@ internal sealed unsafe class NamePlateText : IDisposable
     private readonly Hook<BakePlateDrawDelegate> _bakePlateDrawHook;
 
     // Keyed by the object's BakeData, which is its first member.
-    private readonly Dictionary<Pointer<BakeData>, float> _bakeScales = [];
+    private readonly Dictionary<Pointer<BakeData>, BakeEntry> _bakes = [];
 
     // By object index, the name text node, its faces, and what those faces were chosen for.
     private readonly PlateSlot[] _slots = new PlateSlot[NumNamePlateObjects];
@@ -238,7 +244,7 @@ internal sealed unsafe class NamePlateText : IDisposable
     {
         this.ForgetNameTexts();
         this.ClearCharacters();
-        this._bakeScales.Clear();
+        this._bakes.Clear();
     }
 
     private void ClearCharacters()
@@ -458,21 +464,66 @@ internal sealed unsafe class NamePlateText : IDisposable
     private byte AllocateBakeDetour(BakePlateRenderer* renderer, NamePlateObject* obj)
     {
         Pointer<BakeData> bake = &obj->BakeData;
-        var previous = this._bakeScales.GetValueOrDefault(bake);
-        this._bakeScales.Remove(bake);
-        if (this.EffectiveMode != NamePlateMode.BakedAtFullSize || !TryGetFullSizeScale(obj, out var fullSize))
+        var previous = this._bakes.TryGetValue(bake, out var old) ? old.Scale : 0f;
+        this._bakes.Remove(bake);
+        var mode = this.EffectiveMode;
+        if (!this._replacer.IsEnabled || mode == NamePlateMode.Live)
             return this._allocateBakeHook.Original(renderer, obj);
 
-        // Never below the previous bake scale, since the plate was shown that large.
-        var scale = Math.Clamp(Math.Max(fullSize, previous), MinBakeScale, MaxBakeScale);
+        var scale = 1f;
+        var forceEntry = false;
+        if (mode == NamePlateMode.BakedAtFullSize && TryGetFullSizeScale(obj, out var fullSize))
+        {
+            // Never below the previous bake scale, since the plate was shown that large.
+            scale = Math.Clamp(Math.Max(fullSize, previous), MinBakeScale, MaxBakeScale);
+            forceEntry = true;
+        }
 
         var (w, h) = (obj->TextW, obj->TextH);
-        obj->TextW = (short)MathF.Ceiling(w * scale);
-        obj->TextH = (short)MathF.Ceiling(h * scale);
+        var wScaled = (int)MathF.Ceiling(w * scale);
+        var hScaled = (int)MathF.Ceiling(h * scale);
+
+        int padX = 0, padTop = 0, padBottom = 0, extraHalf = 0;
+        if (obj->NameText is not null)
+        {
+            ushort measuredW = 0, measuredH = 0;
+            var context = this._replacer.Context;
+            var outer = context.EnterProbe(scale);
+            LayoutContext.Overhang overhang;
+            try
+            {
+                obj->NameText->GetTextDrawSize(&measuredW, &measuredH, null, 0, -1, false);
+            }
+            finally
+            {
+                overhang = context.LeaveProbe(outer);
+            }
+
+            var heightSlack = Math.Max(0, (int)MathF.Ceiling(measuredH * scale) - (hScaled * 2));
+            padTop = Math.Clamp(overhang.Top - BuiltInMarginY, 0, MaxPad);
+            padBottom = Math.Clamp(overhang.Bottom - BuiltInMarginY + heightSlack, 0, MaxPad);
+            padX = Math.Clamp(overhang.Right - BuiltInMarginX, 0, MaxPad);
+            extraHalf = (padTop + padBottom + 1) / 2;
+            padBottom = (extraHalf * 2) - padTop;
+        }
+
+        if (!forceEntry && padX == 0 && extraHalf == 0)
+            return this._allocateBakeHook.Original(renderer, obj);
+
+        obj->TextW = (short)(wScaled + padX);
+        obj->TextH = (short)(hScaled + extraHalf);
         var allocated = this._allocateBakeHook.Original(renderer, obj);
+        if (allocated == 0 && (padX > 0 || extraHalf > 0))
+        {
+            padX = padTop = padBottom = 0;
+            obj->TextW = (short)wScaled;
+            obj->TextH = (short)hScaled;
+            allocated = this._allocateBakeHook.Original(renderer, obj);
+        }
+
         (obj->TextW, obj->TextH) = (w, h);
-        if (allocated != 0)
-            this._bakeScales[bake] = scale;
+        if (allocated != 0 && (forceEntry || padX > 0 || padTop > 0 || padBottom > 0))
+            this._bakes[bake] = new(scale, padX, padTop, padBottom);
 
         return allocated;
     }
@@ -485,20 +536,33 @@ internal sealed unsafe class NamePlateText : IDisposable
 
         // The original sets the node scale to 1, so a region allocated at another scale needs its own.
         var bake = renderer->CurrentBakeData;
-        if (bake is not null && this._bakeScales.TryGetValue(bake, out var scale))
+        if (bake is not null && this._bakes.TryGetValue(bake, out var entry))
         {
-            set->NodeScaleX = scale;
-            set->NodeScaleY = scale;
+            set->NodeScaleX = entry.Scale;
+            set->NodeScaleY = entry.Scale;
+            if (entry.PadX != 0)
+            {
+                rect[0] += entry.PadX;
+                rect[2] -= entry.PadX * 2;
+            }
+
+            if (entry.PadTop != 0 || entry.PadBottom != 0)
+            {
+                rect[1] += entry.PadTop;
+                rect[3] -= entry.PadTop + entry.PadBottom;
+            }
         }
     }
 
     private void DrawBakedDetour(BakePlateRenderer* renderer, AtkResNode* node, BakeData* bake)
     {
-        if (!this._bakeScales.TryGetValue(bake, out var scale))
+        if (!this._bakes.TryGetValue(bake, out var entry))
         {
             this._drawBakedHook.Original(renderer, node, bake);
             return;
         }
+
+        var scale = entry.Scale;
 
         var saved = node->Transform;
         var shown = MathF.Sqrt((saved.M11 * saved.M11) + (saved.M12 * saved.M12));
@@ -519,7 +583,7 @@ internal sealed unsafe class NamePlateText : IDisposable
 
         node->Width = (ushort)Math.Min(ushort.MaxValue, Misc.StdRound(width * scale));
         node->Height = (ushort)Math.Min(ushort.MaxValue, Misc.StdRound(height * scale));
-        bake->TextYOffset = (short)Misc.StdRound(textYOffset * scale);
+        bake->TextYOffset = (short)(Misc.StdRound(textYOffset * scale) + entry.PadBottom);
         try
         {
             this._drawBakedHook.Original(renderer, node, bake);
@@ -553,6 +617,8 @@ internal sealed unsafe class NamePlateText : IDisposable
             *liveMode = saved;
         }
     }
+
+    private readonly record struct BakeEntry(float Scale, int PadX, int PadTop, int PadBottom);
 
     private struct PlateSlot
     {

@@ -178,7 +178,11 @@ internal sealed unsafe class TextLayoutHooks : IDisposable
         // Hinting rounds glyphs of different sizes differently, so text measured in the node's units (a speech balloon's) is laid
         // out with the glyphs it is drawn with, of its size on screen. Nameplate bakes are left alone, being drawn at a scale of
         // their own.
-        if (this._state.IsOn && considerScale == 0 && !LayoutContext.HasPickScale(set) && !TextFaceNames.IsNamePlates(faces.Face))
+        if (this._context.ProbeScale is { } probeScale)
+        {
+            set->PickScale = probeScale;
+        }
+        else if (this._state.IsOn && considerScale == 0 && !LayoutContext.HasPickScale(set) && !TextFaceNames.IsNamePlates(faces.Face))
         {
             ref readonly var m = ref node->Transform;
             var scale = MathF.Sqrt((m.M21 * m.M21) + (m.M22 * m.M22));
@@ -281,11 +285,19 @@ internal sealed unsafe class TextLayoutHooks : IDisposable
 
     private AtkFontManager.Glyph* GetGlyphDetour(AtkFontManager.FontSet* set, uint utf8Value, AtkFontManager.Font* font)
     {
-        if (!this._copies.TryGet(font, out var info))
-            return this._getGlyphHook.Original(set, utf8Value, font);
+        AtkFontManager.Glyph* glyph;
+        if (this._copies.TryGet(font, out var info))
+        {
+            glyph = this._lookup.Get(set, utf8Value, info, this._getGlyphHook.Original);
+            this._store.Hand(glyph, this._state.Frame);
+        }
+        else
+        {
+            glyph = this._getGlyphHook.Original(set, utf8Value, font);
+        }
 
-        var glyph = this._lookup.Get(set, utf8Value, info, this._getGlyphHook.Original);
-        this._store.Hand(glyph, this._state.Frame);
+        if (glyph is not null && this._context.ProbeScale is not null)
+            this._context.RecordOverhang(set, font, glyph);
         return glyph;
     }
 }

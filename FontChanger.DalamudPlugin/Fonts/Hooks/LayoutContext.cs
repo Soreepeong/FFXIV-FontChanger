@@ -33,11 +33,15 @@ internal sealed unsafe class LayoutContext
     private readonly Dictionary<nint, NodeFaces> _nodeFaces = [];
 
     private Call _call;
+    private OverhangProbe? _probe;
 
     public Action<nint>? RefreshNodeFaces { get; set; }
 
     /// <summary>Gets a value indicating whether the text wrapper is laying text out.</summary>
     public bool Wrapping { get; private set; }
+
+    /// <summary>Gets the active overhang probe scale, or null outside one.</summary>
+    public float? ProbeScale => this._probe?.Scale;
 
     /// <summary>Gets the character LayOutCharacter is at, null outside it.</summary>
     public byte* Character => this._call.Character;
@@ -79,6 +83,51 @@ internal sealed unsafe class LayoutContext
     }
 
     public void LeaveWrap(bool outer) => this.Wrapping = outer;
+
+    /// <summary>Starts recording glyph overhangs at <paramref name="scale"/>.</summary>
+    /// <param name="scale">Bake scale to measure at.</param>
+    /// <returns>The outer probe, for <see cref="LeaveProbe"/>.</returns>
+    public OverhangProbe? EnterProbe(float scale)
+    {
+        var outer = this._probe;
+        this._probe = new OverhangProbe { Scale = scale };
+        return outer;
+    }
+
+    /// <summary>Ends the active overhang probe and returns its recorded extents.</summary>
+    /// <param name="outer">The probe returned by <see cref="EnterProbe"/>.</param>
+    /// <returns>The maximum glyph overhangs recorded during the probe.</returns>
+    public Overhang LeaveProbe(OverhangProbe? outer)
+    {
+        var result = this._probe?.Result ?? default;
+        this._probe = outer;
+        return result;
+    }
+
+    /// <summary>Records a glyph's vertical and right overhangs when a probe is active.</summary>
+    /// <param name="set">The font set being laid out.</param>
+    /// <param name="font">The font that supplied the glyph.</param>
+    /// <param name="glyph">The glyph being measured.</param>
+    public void RecordOverhang(AtkFontManager.FontSet* set, AtkFontManager.Font* font, AtkFontManager.Glyph* glyph)
+    {
+        if (this._probe is not { } probe || set is null || font is null || glyph is null || glyph->Width == 0 || glyph->Height == 0)
+            return;
+        var fontSize = font->Size;
+        var scaleY = fontSize > 0 ? this.PickSizeOf(set) / fontSize : 1f;
+        if (!float.IsFinite(scaleY) || scaleY <= 0)
+            return;
+
+        // FontEdgeVS expands the edge quad by ceil(scaleY) beyond GlyphBox, which already holds GetEdgeMargin.
+        var edgeExpand = MathF.Ceiling(scaleY);
+        var top = (int)MathF.Ceiling(MathF.Max(0f, (-glyph->OffsetY * scaleY) + edgeExpand));
+        var bottom = (int)MathF.Ceiling(MathF.Max(0f, ((glyph->OffsetY + glyph->Height - font->LineHeight) * scaleY) + edgeExpand));
+        var right = (int)MathF.Ceiling(MathF.Max(0f, (-glyph->OffsetX * scaleY) + edgeExpand));
+        probe.Result = new(
+            Math.Max(probe.Result.Top, top),
+            Math.Max(probe.Result.Bottom, bottom),
+            Math.Max(probe.Result.Right, right));
+        this._probe = probe;
+    }
 
     /// <summary>Whether the text wrapper is laying out text it has no scale of, which is wrapped to fit at every UI scale.</summary>
     /// <seealso cref="UiScaleWrapMeasurer"/>
@@ -264,5 +313,16 @@ internal sealed unsafe class LayoutContext
 
         // The italic bit was cleared for a real italic glyph, to be set again once the character is laid out.
         public bool ItalicCleared;
+    }
+
+    /// <summary>Maximum glyph overhangs recorded during a nameplate measure probe.</summary>
+    public readonly record struct Overhang(int Top, int Bottom, int Right);
+
+    /// <summary>Active overhang probe state.</summary>
+    public struct OverhangProbe
+    {
+        public float Scale;
+
+        public Overhang Result;
     }
 }
